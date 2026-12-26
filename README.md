@@ -102,8 +102,8 @@ Data from different data sources may not be readily joinable. Squerall allows th
 Combining FNO along RML mappings allows users to declare that certain data values are not directly mapped to an ontology term, but first transformed using FNO function. For example take the last `rr:predicateObjectMap` and change it as follows:
 ```
 rr:predicateObjectMap [
-		rr:predicate <#FunctionMap>;
-		rr:objectMap [rml:reference "producer"]
+		rr:predicate bsbm:producer;
+		rr:objectMap <#FunctionMap>
 	];
 ```
 Next:
@@ -123,7 +123,7 @@ Next:
    
    rr:predicateObjectMap [
      rr:predicate grel:valueParam2 ;
-     rr:objectMap [rr:reference "123"]
+     rr:objectMap [rr:reference "+123"]
    ] ;
 
 ] .
@@ -131,9 +131,10 @@ Next:
 
 #### 4.2 Query level (experimental)
 Users add a clause at the very end of the basic graph patter (BGP), in  this way:
-`TRANSFORM(?leftJoinVariable.[l/r].[transformation]+`. For example: `?author?book.r.scl(123)`, it instructs Squerall to scale all join values of the left star (e.g., author.hasBook) by 123. If it was `?author?book.r.scl(123)`, i.e. `.l` instead, then apply the transformation(s) on the ID of the right star. The list of available transformations is as follows:
-- `scl(int)` scale the join values up or down with a certain numerical value.
-- skp(val)` skip a value, so no join using it is possible.
+`TRANSFORM(?leftJoinVariable.[l/r].[transformation]+`. For example, `?author?book.l.scl(+123)` instructs Squerall to add 123 to all join values of the left star (e.g., author.hasBook). With `.r` instead, i.e. `?author?book.r.scl(+123)`, the transformation(s) apply to the ID of the right star. The list of available transformations is as follows:
+- `scl(+int)`, `scl(-int)`, `scl(*int)` scale the join values up or down with a certain numerical value. The operator is mandatory.
+- `toInt` cast the join values to integers.
+- `skp(val)` skip a value, so no join using it is possible.
 - `substit(val1,val2)` substitute the value `val1` with `val2` whenever encountered in the join values.
 - `replc(val1,val2)` replace a substring in the join value with another substring.
 - `prefix(val)` add a prefix to every join value.
@@ -169,14 +170,17 @@ Squerall uses Spark as a query engine. User can run Spark in a single node, or d
 
 
 To run sparquell in spark cluster you can use spark-submit option: The command line looks like:
-`/bin/spark-submit --class [Main classpath] --master [master URI] --executor-memory [memory reserved to the app] [path to squerall-1.0.0.jar] [query file] [mappings file] [config file] [master URI] n s`
+`/bin/spark-submit --class [Main classpath] --master [master URI] --executor-memory [memory reserved to the app] [path to squerall-1.0.0.jar] [query file] [mappings file] [config file] [master URI] n s [output directory]`
 
 - #### Example:
-`/bin/spark-submit --class org.squerall.Main --master spark://127.140.106.146:3077 --executor-memory 250G squerall-1.0.0.jar query.sparql mappings.ttl config spark://172.14.160.146:3077 n s`
+`/bin/spark-submit --class org.squerall.Main --master spark://127.140.106.146:3077 --executor-memory 250G squerall-1.0.0.jar query.sparql mappings.ttl config spark://172.14.160.146:3077 n s /path/to/results`
 
 [x] query file: A file containing a correct SPARQL query, only.
 [x] mappings file: A file contains RML mappings linking data to ontology terms (classes and properties), in JSON format.
 [x] config file: A file containing information about how to access data sources (eg. host, user, password), in JSON format.
+[x] output directory (optional, Spark only): where to write all the results, in JSON format. It is replaced at every run, so it must be new, empty or hold only previous results. Without it, only the first 50 results are printed.
+
+CSV and Parquet sources without a scheme (e.g. `/root/data/person.csv`) are read from HDFS at `hdfs://localhost:9000`. Use a full URI in both the mappings and config files to read from elsewhere, e.g. `file:///root/data/person.csv` or `hdfs://namenode:9000/person.csv`.
 
 License
 -------

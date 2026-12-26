@@ -41,7 +41,7 @@ class PrestoExecutor(prestoURI: String, mappingsFile: String) extends QueryExecu
     //var finalDF : String = null
     val finalDQF = new DataQueryFrame()
     var datasource_count = 0
-
+    var parSetId = "" // To use when subject (thus ID) is projected out in SELECT
 
     sources.foreach(s => {
       logger.info("NEXT SOURCE...")
@@ -57,6 +57,13 @@ class PrestoExecutor(prestoURI: String, mappingsFile: String) extends QueryExecu
 
       // TODO: move to another class better
       var columns = getSelectColumnsFromSet(attr_predicate, omitQuestionMark(star), prefixes, select, star_predicate_var, neededPredicates, filters)
+
+      val str = omitQuestionMark(star)
+      if (select.contains(str)) {
+        parSetId = getID(sourcePath, mappingsFile)
+        val subject = s"$parSetId AS $str"
+        columns = if (columns == "") subject else subject + "," + columns
+      }
 
       logger.info("Relevant source (" + datasource_count + ") is: [" + sourcePath + "] of type: [" + sourceType + "]")
 
@@ -147,10 +154,7 @@ class PrestoExecutor(prestoURI: String, mappingsFile: String) extends QueryExecu
 
     logger.info(s"Number of filters of this star is: $nbrOfFiltersOfThisStar")
 
-    (finalDQF, nbrOfFiltersOfThisStar, "")
-    //TODO: we are returning empty string here, because we added a string parameter to the query() function in Spark
-    // to return ParSet ID when the subject is part of the SELECT. Same thing should be implemented in PrestoExecutor
-    // In other words queries with the subject projected out work only on Spark-based Squerall
+    (finalDQF, nbrOfFiltersOfThisStar, parSetId)
   }
 
   def join(joins: ArrayListMultimap[String, (String, String)], prefixes: Map[String, String], star_df: Map[String, DataQueryFrame]): DataQueryFrame = {
@@ -213,8 +217,10 @@ class PrestoExecutor(prestoURI: String, mappingsFile: String) extends QueryExecu
         } else if (!dfs_only.contains(table1) && !dfs_only.contains(table2)) {
           logger.info("...no join possible -> GOING TO THE QUEUE")
           pendingJoins.enqueue((table1, (table2, jVal)))
+        } else {
+          logger.info("...both sides already joined -> ADDITIONAL JOIN CONDITION")
+          jDQF.addJoin((omitQuestionMark(table1), omitQuestionMark(table2), omitQuestionMark(table1) + "_" + omitNamespace(jVal) + "_" + ns, omitQuestionMark(table2) + "_ID"))
         }
-        // TODO: add case of if dfs_only.contains(table1) && dfs_only.contains(table2)
       }
     })
 
@@ -248,15 +254,15 @@ class PrestoExecutor(prestoURI: String, mappingsFile: String) extends QueryExecu
         seenDF += ((table1, jVal))
       } else if (!dfs_only.contains(table1) && !dfs_only.contains(table2)) {
         pendingJoins.enqueue((table1, (table2, jVal)))
+      } else {
+        jDQF.addJoin((omitQuestionMark(table1), omitQuestionMark(table2), omitQuestionMark(table1) + "_" + omitNamespace(jVal) + "_" + ns, omitQuestionMark(table2) + "_ID"))
       }
 
       pendingJoins = pendingJoins.tail
     }
     star_df.foreach(sdf => { // Even though we added those before we need to get them and add them to the big finalDataSet
-      val selects = sdf._2.asInstanceOf[DataQueryFrame].getSelects.head
-
-      // head of (0) because one star has one select, it's the whole join star that contains multiple selects
-      jDQF.addSelect(selects)
+      // One select per relevant source of the star, they are union-ed when generating the query
+      sdf._2.getSelects.foreach(jDQF.addSelect)
 
 
       val filters = sdf._2.asInstanceOf[DataQueryFrame].getFilters
@@ -291,10 +297,10 @@ class PrestoExecutor(prestoURI: String, mappingsFile: String) extends QueryExecu
   def orderBy(jDQF: Any, direction: String, variable: String): DataQueryFrame = {
     logger.info("ORDERING...")
 
-    if (direction == "-1") {
+    if (direction != "-1") { // Jena: 1 ASC, -1 DESC, -2 no direction given, i.e. ASC
       jDQF.asInstanceOf[DataQueryFrame].addOrderBy((variable, 1)) // 1: asc
       //jDF.orderBy(asc(variable))
-    } else { // TODO: assuming the other case is automatically -1 IFNOT change to "else if (direction == "-2") {"
+    } else {
       jDQF.asInstanceOf[DataQueryFrame].addOrderBy((variable, -1)) // 2: desc
       //jDF.orderBy(desc(variable))
     }
@@ -386,7 +392,7 @@ class PrestoExecutor(prestoURI: String, mappingsFile: String) extends QueryExecu
     val transformations: Map[String, Array[String]] = jDQF.asInstanceOf[DataQueryFrame].getTransform
 
     // Prepare the sub-selects
-    var subSelects: Map[String, (String, String)] = Map()
+    var subSelects: Map[String, String] = Map() // table alias -> SELECT statement
     var castedToVarchar: mutable.Set[String] = mutable.Set()
 
     selects.foreach(s => {
@@ -415,7 +421,9 @@ class PrestoExecutor(prestoURI: String, mappingsFile: String) extends QueryExecu
 
       val from = s._2
       val tableAlias = s._3
-      subSelects += (tableAlias -> (select, from))
+      val subSelect = s"SELECT $select FROM $from"
+      // Several relevant sources for the same star
+      subSelects += (tableAlias -> subSelects.get(tableAlias).map(_ + " UNION ALL " + subSelect).getOrElse(subSelect))
     })
 
 
@@ -423,8 +431,12 @@ class PrestoExecutor(prestoURI: String, mappingsFile: String) extends QueryExecu
     var query = s"SELECT$distinct${project._1.mkString(",")} FROM ("
 
     val joinedSelect: mutable.Set[String] = mutable.Set()
+    if (joins.isEmpty) // Single star
+      query += subSelects.map(t => s"\n(${t._2}) AS ${t._1}").mkString
+
     // Construct the SELECT & JOIN .. ON
     joins.foreach(j => {
+      var condition = "ON"
       val leftTable = j._1
       val rightTable = j._2
 
@@ -433,31 +445,21 @@ class PrestoExecutor(prestoURI: String, mappingsFile: String) extends QueryExecu
         joinedSelect += leftTable
         joinedSelect += rightTable
 
-        val lselect = subSelects(leftTable)._1
-        val lfrom = subSelects(leftTable)._2
-
-        val rselect = subSelects(rightTable)._1
-        val rfrom = subSelects(rightTable)._2
-
-        query += s"\n(SELECT $lselect FROM $lfrom) AS $leftTable"
+        query += s"\n(${subSelects(leftTable)}) AS $leftTable"
         query += "\nJOIN"
-        query += s"\n(SELECT $rselect FROM $rfrom) AS $rightTable"
+        query += s"\n(${subSelects(rightTable)}) AS $rightTable"
       } else if (joinedSelect.contains(leftTable) && !joinedSelect.contains(rightTable)) {
         joinedSelect += rightTable
 
-        val rselect = subSelects(rightTable)._1
-        val rfrom = subSelects(rightTable)._2
-
         query += "\nJOIN"
-        query += s"\n(SELECT $rselect FROM $rfrom) AS $rightTable"
+        query += s"\n(${subSelects(rightTable)}) AS $rightTable"
       } else if (!joinedSelect.contains(leftTable) && joinedSelect.contains(rightTable)) {
         joinedSelect += leftTable
 
-        val lselect = subSelects(leftTable)._1
-        val lfrom = subSelects(leftTable)._2
-
         query += "\nJOIN"
-        query += s"\n(SELECT $lselect FROM $lfrom) AS $leftTable"
+        query += s"\n(${subSelects(leftTable)}) AS $leftTable"
+      } else {
+        condition = "AND" // both tables are already there, extend the last ON
       }
 
       val leftVar = j._3
@@ -471,7 +473,7 @@ class PrestoExecutor(prestoURI: String, mappingsFile: String) extends QueryExecu
         leftVarFull = s"cast($leftVarFull AS VARCHAR)"
       }
 
-      query += s"\nON $leftVarFull=$rightVarFull"
+      query += s"\n$condition $leftVarFull=$rightVarFull"
     })
 
     query += "\n)"
@@ -493,60 +495,44 @@ class PrestoExecutor(prestoURI: String, mappingsFile: String) extends QueryExecu
 
   def transform(df: Any, column: String, transformationsArray: Array[String]): (String, Boolean) = {
 
-    var newCol = ""
+    def quote(value: String): String = "'" + value.replace("'", "''") + "'"
+
+    // Each transformation wraps the expression resulting from the previous ones
+    var newCol = column.trim
     var castToVarchar = false
+
+    def asVarchar: String = if (castToVarchar) newCol else s"cast($newCol AS varchar)"
+
     for (t <- transformationsArray) {
       logger.info("Transformation next: " + t)
       t match {
         case "toInt" =>
-          logger.info("TOINT found")
-          newCol = s"cast($column AS integer)"
-        case s if s.contains("scl") =>
-          val scaleValue = s.replace("scl", "").trim.stripPrefix("(").stripSuffix(")")
-          logger.info("SCL found: " + scaleValue)
-          val operation = scaleValue.charAt(0) // + - *
-          if (newCol == "")
-            newCol = s"$column $operation ${scaleValue.substring(1).toInt}"
-          else
-            newCol = newCol.replace(column, s"($column $operation ${scaleValue.substring(1).toInt})")
-
-          //castToVarchar = true
-          logger.info(s"new value: $newCol")
-        case s if s.contains("replc") =>
-          val replaceValues = s.replace("replc", "").trim.stripPrefix("(").stripSuffix(")").split("\\,")
-          val valToReplace = replaceValues(0).replace("\"", "")
-          val valToReplaceWith = replaceValues(1).replace("\"", "")
-          logger.info("REPLC found: " + replaceValues.mkString(" -> ") + " on column: " + column)
-          if (newCol == "")
-            newCol = s"replace(cast($column AS varchar),'$valToReplace','$valToReplaceWith')"
-          else
-            newCol = s"replace(cast($newCol AS varchar),'$valToReplace','$valToReplaceWith')"
-
+          newCol = s"cast($newCol AS integer)"
+          castToVarchar = false
+        case s if s.startsWith("scl") =>
+          val (operator, value) = getScaleParams(s)
+          newCol = s"($newCol $operator $value)"
+        case s if s.startsWith("skp") =>
+          // NULL never joins
+          newCol = s"nullif($asVarchar, ${quote(getTransformationParam(s, "skp"))})"
           castToVarchar = true
-          logger.info(s"new value: $newCol")
-        /*case s if s.contains("skp") =>
-            val skipValue = s.replace("skp","").trim.stripPrefix("(").stripSuffix(")")
-            logger.info("SKP found: " + skipValue)
-            ndf = ndf.filter(!ndf(column).equalTo(skipValue))
-        case s if s.contains("substit") =>
-            val replaceValues = s.replace("substit","").trim.stripPrefix("(").stripSuffix(")").split("\\,")
-            val valToReplace = replaceValues(0)
-            val valToReplaceWith = replaceValues(1)
-            logger.info("SUBSTIT found: " + replaceValues.mkString(" -> "))
-            ndf = ndf.withColumn(column, when(col(column).equalTo(valToReplace), valToReplaceWith))
-            //ndf = df.withColumn(column, when(col(column) === valToReplace, valToReplaceWith).otherwise(col(column)))
-
-        case s if s.contains("prefix") =>
-            val prefix = s.replace("prfix","").trim.stripPrefix("(").stripSuffix(")")
-            logger.info("PREFIX found: " + prefix)
-            ndf = ndf.withColumn(column, concat(lit(prefix), ndf.col(column)))
-        case s if s.contains("postfix") =>
-            val postfix = s.replace("postfix","").trim.stripPrefix("(").stripSuffix(")")
-            logger.info("POSTFIX found: " + postfix)
-            ndf = ndf.withColumn(column, concat(lit(ndf.col(column), postfix)))
-        */
-        case _ =>
+        case s if s.startsWith("substit") =>
+          val (valToReplace, valToReplaceWith) = getTransformationParams(s, "substit")
+          newCol = s"CASE WHEN $asVarchar = ${quote(valToReplace)} THEN ${quote(valToReplaceWith)} ELSE $asVarchar END"
+          castToVarchar = true
+        case s if s.startsWith("replc") =>
+          val (valToReplace, valToReplaceWith) = getTransformationParams(s, "replc")
+          newCol = s"replace($asVarchar, ${quote(valToReplace)}, ${quote(valToReplaceWith)})"
+          castToVarchar = true
+        case s if s.startsWith("prefix") =>
+          newCol = s"concat(${quote(getTransformationParam(s, "prefix"))}, $asVarchar)"
+          castToVarchar = true
+        case s if s.startsWith("postfix") =>
+          newCol = s"concat($asVarchar, ${quote(getTransformationParam(s, "postfix"))})"
+          castToVarchar = true
+        case _ => throw new IllegalArgumentException(s"Unknown transformation: $t")
       }
+      logger.info(s"new value: $newCol")
     }
 
     (newCol, castToVarchar)

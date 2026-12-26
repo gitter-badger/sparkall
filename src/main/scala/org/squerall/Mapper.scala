@@ -182,7 +182,7 @@ class Mapper(mappingsFile: String) {
               "PREFIX fno: <http://w3id.org/function/ontology#>" +
               "PREFIX grel: <http://users.ugent.be/~bjdmeest/function/grel.ttl#>" +
               "SELECT ?fn ?ref WHERE {" +
-              "<#" + om.getLocalName + "> fnml:functionValue ?fv . " +
+              "<" + om.getURI + "> fnml:functionValue ?fv . " +
               "?fv rml:logicalSource \"" + src + "\" . " +
               "?fv rr:predicateObjectMap ?pom . " +
               "?pom rr:predicate  fno:executes . " +
@@ -192,7 +192,7 @@ class Mapper(mappingsFile: String) {
               "?pom1 rr:predicate  ?param . " + // many params we have, eg. toUpperCase only 1 param.
               "?pom1 rr:objectMap ?om1 . " + // so, 1st ref is the attribute, rest are fnt params
               "?om1 rr:reference ?ref . " +
-              "}"
+              "} ORDER BY ?param" // valueParam1 is the attribute, the following ones are function parameters
 
             val query2 = QueryFactory.create(queryString)
             val qe2 = QueryExecutionFactory.create(query2, model)
@@ -201,10 +201,11 @@ class Mapper(mappingsFile: String) {
               val soln2 = results2.nextSolution()
 
               fn = soln2.get("fn").toString
-              attr = soln2.get("ref").toString // Used also for pred_attr.put()
+              val ref = soln2.get("ref").toString
+              if (attr == "") attr = ref // Used also for pred_attr.put()
 
               trans += fn
-              trans += attr
+              trans += ref
             }
             trans = trans.distinct // to omit duplicates, in this case the function URI e.g. _:greaterThan
 
@@ -258,7 +259,7 @@ class Mapper(mappingsFile: String) {
             "PREFIX fno: <http://w3id.org/function/ontology#>" +
             "PREFIX grel: <http://users.ugent.be/~bjdmeest/function/grel.ttl#>" +
             "SELECT ?fn ?ref WHERE {" +
-            "<#" + fnMap.getLocalName + "> fnml:functionValue ?fv . " +
+            "<" + fnMap.getURI + "> fnml:functionValue ?fv . " +
             "?fv rml:logicalSource \"" + src + "\" . " +
             "?fv rr:predicateObjectMap ?pom . " +
             "?pom rr:predicate  fno:executes . " +
@@ -268,7 +269,7 @@ class Mapper(mappingsFile: String) {
             "?pom1 rr:predicate  ?param . " + // many params we have, eg. toUpperCase only 1 param.
             "?pom1 rr:objectMap ?om1 . " + // so, 1st ref is the attribute, rest are fnt params
             "?om1 rr:reference ?ref . " +
-            "}"
+            "} ORDER BY ?param" // valueParam1 is the attribute, the following ones are function parameters
 
           // val id = soln1.get("id").toString.stripSuffix("}").split("\\{")(1) // get 'id' from 'url{id}'
 
@@ -279,10 +280,11 @@ class Mapper(mappingsFile: String) {
             val soln2 = results2.nextSolution()
 
             fn = soln2.get("fn").toString
-            attr = soln2.get("ref").toString // Used also for pred_attr.put()
+            val ref = soln2.get("ref").toString
+            if (attr == "") attr = ref // Used also for pred_attr.put()
 
             trans += fn
-            trans += attr
+            trans += ref
           }
           trans = trans.distinct // to omit duplicates, in this case the function URI e.g. _:greaterThan
 

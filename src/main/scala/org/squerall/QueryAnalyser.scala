@@ -156,7 +156,7 @@ class QueryAnalyser(query: String) {
 
   def getTransformations(trans: String): (Map[String, (String, Array[String])], Map[String, Array[String]]) = {
     // Transformations
-    val transformations = trans.trim().substring(1).split("&&") // [?k?a.l.+60, ?a?l.r.toInt]
+    val transformations = trans.trim().stripPrefix("(").split("&&") // [?k?a.l.+60, ?a?l.r.toInt]
     var transmap_left: Map[String, (String, Array[String])] = Map()
     var transmap_right: Map[String, Array[String]] = Map()
 

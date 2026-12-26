@@ -3,19 +3,19 @@ package org.squerall
 import com.google.common.collect.ArrayListMultimap
 import com.mongodb.spark.config.ReadConfig
 import com.typesafe.scalalogging.Logger
+import org.apache.hadoop.fs.Path
 import org.apache.spark.sql.functions._
 import org.apache.spark.sql.types.IntegerType
 import org.apache.spark.sql.{AnalysisException, Column, DataFrame, SaveMode, SparkSession}
 import org.squerall.Helpers._
 
-import java.io.File
 import java.util
+import java.util.regex.{Matcher, Pattern}
 import scala.collection.immutable.ListMap
 import scala.collection.mutable
-import scala.collection.mutable.{ArrayBuffer, ListBuffer}
-import scala.reflect.io.Directory
+import scala.collection.mutable.ListBuffer
 
-class SparkExecutor(sparkURI: String, mappingsFile: String, outputPath: String) extends QueryExecutor[DataFrame] {
+class SparkExecutor(sparkURI: String, mappingsFile: String, outputPath: Option[String]) extends QueryExecutor[DataFrame] {
 
   val logger: Logger = Logger("Squerall")
 
@@ -66,7 +66,8 @@ class SparkExecutor(sparkURI: String, mappingsFile: String, outputPath: String) 
 
       if (select.contains(str)) {
         parSetId = getID(sourcePath, mappingsFile)
-        columns = s"$parSetId AS `$str`, " + columns
+        val subject = s"$parSetId AS `$str`"
+        columns = if (columns == "") subject else subject + ", " + columns
       }
 
       logger.info("Relevant source (" + dataSource_count + ") is: [" + sourcePath + "] of type: [" + sourceType + "]")
@@ -87,8 +88,8 @@ class SparkExecutor(sparkURI: String, mappingsFile: String, outputPath: String) 
 
       var df: DataFrame = null
       sourceType match {
-        case "csv" => df = spark.read.options(options).csv("hdfs://localhost:9000" + sourcePath)
-        case "parquet" => df = spark.read.options(options).parquet("hdfs://localhost:9000" + sourcePath)
+        case "csv" => df = spark.read.options(options).csv(fileURI(sourcePath))
+        case "parquet" => df = spark.read.options(options).parquet(fileURI(sourcePath))
         case "cassandra" =>
           df = spark.read.format("org.apache.spark.sql.cassandra").options(options).load
         case "elasticsearch" =>
@@ -111,12 +112,29 @@ class SparkExecutor(sparkURI: String, mappingsFile: String, outputPath: String) 
       df.createOrReplaceTempView("table")
 
       try {
-        val newDF = spark.sql("SELECT " + columns + " FROM table")
+        var newDF = spark.sql("SELECT " + columns + " FROM table")
+
+        // Transformations, on this source only: the previous ones are already transformed
+        if (leftJoinTransformations != null && leftJoinTransformations._2 != null) {
+          val column: String = leftJoinTransformations._1
+          logger.info("Left Join Transformations: " + column + " - " + leftJoinTransformations._2.mkString("."))
+          val ns_pred = get_NS_predicate(column)
+          val ns = prefixes(ns_pred._1)
+          val pred = ns_pred._2
+          val col = str + "_" + pred + "_" + ns
+          newDF = transform(newDF, col, leftJoinTransformations._2)
+
+        }
+        if (rightJoinTransformations != null && !rightJoinTransformations.isEmpty) {
+          logger.info("right Join Transformations: " + rightJoinTransformations.mkString("_"))
+          val col = str + "_ID"
+          newDF = transform(newDF, col, rightJoinTransformations)
+        }
 
         if (dataSource_count == 1) {
           finalDF = newDF
         } else {
-          finalDF = finalDF.union(newDF)
+          finalDF = finalDF.unionByName(newDF)
         }
       } catch {
         case ae: AnalysisException => val logger: Unit = println("ERROR: There is a mismatch between the mappings, query and/or data. " +
@@ -124,23 +142,6 @@ class SparkExecutor(sparkURI: String, mappingsFile: String, outputPath: String) 
           "Check `rml:logicalSource` is the same between the TripleMap and the FunctionMap. Check if you are " +
           "SELECTing a variable used in the graph patterns. Returned error is:\n" + ae)
           System.exit(1)
-      }
-
-      // Transformations
-      if (leftJoinTransformations != null && leftJoinTransformations._2 != null) {
-        val column: String = leftJoinTransformations._1
-        logger.info("Left Join Transformations: " + column + " - " + leftJoinTransformations._2.mkString("."))
-        val ns_pred = get_NS_predicate(column)
-        val ns = prefixes(ns_pred._1)
-        val pred = ns_pred._2
-        val col = str + "_" + pred + "_" + ns
-        finalDF = transform(finalDF, col, leftJoinTransformations._2)
-
-      }
-      if (rightJoinTransformations != null && !rightJoinTransformations.isEmpty) {
-        logger.info("right Join Transformations: " + rightJoinTransformations.mkString("_"))
-        val col = str + "_ID"
-        finalDF = transform(finalDF, col, rightJoinTransformations)
       }
     })
 
@@ -209,41 +210,36 @@ class SparkExecutor(sparkURI: String, mappingsFile: String, outputPath: String) 
           logger.info("TO INT found")
           ndf = ndf.withColumn(column, ndf(column).cast(IntegerType))
         // From SO: values not castable will become null
-        case s if s.contains("scl") =>
-          val scaleValue = s.replace("scl", "").trim.stripPrefix("(").stripSuffix(")")
-          logger.info("SCL found: " + scaleValue)
-          val operation = scaleValue.charAt(0)
-          operation match {
-            case '+' => ndf = ndf.withColumn(column, ndf(column) + scaleValue.substring(1).toInt)
-            case '-' => ndf = ndf.withColumn(column, ndf(column) - scaleValue.substring(1).toInt)
-            case '*' => ndf = ndf.withColumn(column, ndf(column) * scaleValue.substring(1).toInt)
+        case s if s.startsWith("scl") =>
+          val (operator, value) = getScaleParams(s)
+          logger.info(s"SCL found: $operator$value")
+          operator match {
+            case '+' => ndf = ndf.withColumn(column, ndf(column) + value)
+            case '-' => ndf = ndf.withColumn(column, ndf(column) - value)
+            case '*' => ndf = ndf.withColumn(column, ndf(column) * value)
           }
-        case s if s.contains("skp") =>
-          val skipValue = s.replace("skp", "").trim.stripPrefix("(").stripSuffix(")")
+        case s if s.startsWith("skp") =>
+          val skipValue = getTransformationParam(s, "skp")
           logger.info("SKP found: " + skipValue)
           ndf = ndf.filter(!ndf(column).equalTo(skipValue))
-        case s if s.contains("substit") =>
-          val replaceValues = s.replace("substit", "").trim.stripPrefix("(").stripSuffix(")").split("\\,")
-          val valToReplace = replaceValues(0)
-          val valToReplaceWith = replaceValues(1)
-          logger.info("SUBSTIT found: " + replaceValues.mkString(" -> "))
-          ndf = ndf.withColumn(column, when(col(column).equalTo(valToReplace), valToReplaceWith))
-        //ndf = df.withColumn(column, when(col(column) === valToReplace, valToReplaceWith).otherwise(col(column)))
-        case s if s.contains("replc") =>
-          val replaceValues = s.replace("replc", "").trim.stripPrefix("(").stripSuffix(")").split("\\,")
-          val valToReplace = replaceValues(0).replace("\"", "")
-          val valToReplaceWith = replaceValues(1).replace("\"", "")
-          logger.info("REPLC found: " + replaceValues.mkString(" -> ") + " on column: " + column)
-          ndf = ndf.withColumn(column, when(col(column).contains(valToReplace), regexp_replace(ndf(column), valToReplace, valToReplaceWith)))
-        case s if s.contains("prefix") =>
-          val prefix = s.replace("prfix", "").trim.stripPrefix("(").stripSuffix(")")
+        case s if s.startsWith("substit") =>
+          val (valToReplace, valToReplaceWith) = getTransformationParams(s, "substit")
+          logger.info(s"SUBSTIT found: $valToReplace -> $valToReplaceWith")
+          ndf = ndf.withColumn(column, when(ndf(column).equalTo(valToReplace), valToReplaceWith).otherwise(ndf(column)))
+        case s if s.startsWith("replc") =>
+          val (valToReplace, valToReplaceWith) = getTransformationParams(s, "replc")
+          logger.info(s"REPLC found: $valToReplace -> $valToReplaceWith on column: $column")
+          // Plain substring replacement, so escape regular expression characters
+          ndf = ndf.withColumn(column, regexp_replace(ndf(column), Pattern.quote(valToReplace), Matcher.quoteReplacement(valToReplaceWith)))
+        case s if s.startsWith("prefix") =>
+          val prefix = getTransformationParam(s, "prefix")
           logger.info("PREFIX found: " + prefix)
-          ndf = ndf.withColumn(column, concat(lit(prefix), ndf.col(column)))
-        case s if s.contains("postfix") =>
-          val postfix = s.replace("postfix", "").trim.stripPrefix("(").stripSuffix(")")
+          ndf = ndf.withColumn(column, concat(lit(prefix), ndf(column)))
+        case s if s.startsWith("postfix") =>
+          val postfix = getTransformationParam(s, "postfix")
           logger.info("POSTFIX found: " + postfix)
-          ndf = ndf.withColumn(column, concat(lit(ndf.col(column), postfix)))
-        case _ =>
+          ndf = ndf.withColumn(column, concat(ndf(column), lit(postfix)))
+        case _ => throw new IllegalArgumentException(s"Unknown transformation: $t")
       }
     })
     ndf
@@ -314,6 +310,9 @@ class SparkExecutor(sparkURI: String, mappingsFile: String, outputPath: String) 
         } else if (!dfs_only.contains(op1) && !dfs_only.contains(op2)) {
           logger.info("...no join possible -> GOING TO THE QUEUE")
           pendingJoins.enqueue((op1, (op2, jVal)))
+        } else {
+          logger.info("...both sides already joined -> ADDITIONAL JOIN CONDITION")
+          jDF = addJoinCondition(jDF, op1, op2, jVal, ns)
         }
       }
     })
@@ -353,6 +352,8 @@ class SparkExecutor(sparkURI: String, mappingsFile: String, outputPath: String) 
         seenDF += ((op1, jVal))
       } else if (!dfs_only.contains(op1) && !dfs_only.contains(op2)) {
         pendingJoins.enqueue((op1, (op2, jVal)))
+      } else {
+        jDF = addJoinCondition(jDF, op1, op2, jVal, ns)
       }
 
       pendingJoins = pendingJoins.tail
@@ -360,6 +361,17 @@ class SparkExecutor(sparkURI: String, mappingsFile: String, outputPath: String) 
 
     jDF
   }
+
+  /* Both stars are already part of the join, e.g. cycles or two predicates linking the same stars */
+  private def addJoinCondition(jDF: DataFrame, op1: String, op2: String, jVal: String, ns: String): DataFrame = {
+    val leftJVar = omitQuestionMark(op1) + "_" + omitNamespace(jVal) + "_" + ns
+    val rightJVar = omitQuestionMark(op2) + "_ID"
+    jDF.filter(jDF.col(leftJVar).equalTo(jDF.col(rightJVar)))
+  }
+
+  /* Paths without a scheme are looked up in the local HDFS */
+  private def fileURI(path: String): String =
+    if (path.matches("[A-Za-z][A-Za-z0-9+.-]*:/.*")) path else "hdfs://localhost:9000" + path
 
   def joinReordered(joins: ArrayListMultimap[String, (String, String)], prefixes: Map[String, String], star_df: Map[String, DataFrame], startingJoin: (String, (String, String)), starWeights: Map[String, Double]): DataFrame = {
     import scala.collection.JavaConverters._
@@ -509,9 +521,9 @@ class SparkExecutor(sparkURI: String, mappingsFile: String, outputPath: String) 
   def orderBy(jDF: Any, direction: String, variable: String): DataFrame = {
     logger.info("ORDERING...")
 
-    if (direction == "-1") {
+    if (direction != "-1") { // Jena: 1 ASC, -1 DESC, -2 no direction given, i.e. ASC
       jDF.asInstanceOf[DataFrame].orderBy(asc(variable))
-    } else { // TODO: assuming the other case is automatically -1 IFNOT change to "else if (direction == "-2") {"
+    } else {
       jDF.asInstanceOf[DataFrame].orderBy(desc(variable))
     }
   }
@@ -552,20 +564,30 @@ class SparkExecutor(sparkURI: String, mappingsFile: String, outputPath: String) 
   }
 
   def show(jDF: Any): Unit = {
-    val columns = ArrayBuffer[String]()
-    //jDF.asInstanceOf[DataFrame].show
     val df = jDF.asInstanceOf[DataFrame]
-    //df.printSchema()
-    val schema = df.schema
-    schema.foreach(col => {
-      columns += col.name
+
+    outputPath.foreach(path => {
+      checkOverwritable(df.sparkSession, path)
+      df.coalesce(1).write.mode(SaveMode.Overwrite)
+        .option("mapreduce.fileoutputcommitter.marksuccessfuljobs", "false")
+        .json(path)
     })
-    val directory = new Directory(new File(outputPath))
-    directory.deleteRecursively()
-    df.limit(50).coalesce(1).write.mode(SaveMode.Overwrite)
-      .option("mapreduce.fileoutputcommitter.marksuccessfuljobs", "false")
-      .json(outputPath)
+
     df.take(50).foreach(x => println(x))
-    println(s"Number of results: ${jDF.asInstanceOf[DataFrame].count()}")
+    println(s"Number of results: ${df.count()}")
+  }
+
+  /* Writing replaces the whole output directory, so only accept one that is new, empty or holds previous results */
+  private def checkOverwritable(spark: SparkSession, path: String): Unit = {
+    val output = new Path(path)
+    val fs = output.getFileSystem(spark.sparkContext.hadoopConfiguration)
+    if (fs.exists(output)) {
+      val isPreviousOutput = fs.getFileStatus(output).isDirectory && fs.listStatus(output).forall(f => {
+        val name = f.getPath.getName
+        f.isFile && (name == "_SUCCESS" || name.matches("part-.*\\.json") || name.matches("\\..*\\.crc"))
+      })
+      if (!isPreviousOutput)
+        throw new IllegalArgumentException(s"Output path '$path' holds other files than previous results, refusing to overwrite it")
+    }
   }
 }
