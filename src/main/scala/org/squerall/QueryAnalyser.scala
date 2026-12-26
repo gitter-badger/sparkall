@@ -1,182 +1,109 @@
 package org.squerall
 
-import com.google.common.collect.ArrayListMultimap
-import com.typesafe.scalalogging.Logger
-import org.apache.jena.query.QueryFactory
-import org.apache.jena.sparql.syntax.{ElementFilter, ElementVisitorBase, ElementWalker}
-import org.squerall.Helpers._
+import org.apache.jena.graph.{Node, Triple}
+import org.apache.jena.query.{Query, QueryFactory}
+import org.apache.jena.shared.PrefixMapping
+import org.apache.jena.sparql.syntax._
+import org.apache.jena.sparql.util.FmtUtils
+import org.apache.jena.vocabulary.RDF
+import org.squerall.Naming._
 
-import java.util
 import scala.collection.JavaConverters._
 import scala.collection.mutable
-import scala.collection.mutable.ListBuffer
 
-class QueryAnalyser(query: String) {
+/** Extracts from a SPARQL query the parts that the execution needs. Variables keep their question mark */
+class QueryAnalyser(queryText: String) extends Logging {
 
-  val logger: Logger = Logger("Squerall")
+  private val NoPrefixes = PrefixMapping.Factory.create()
 
-  def getPrefixes: Map[String, String] = {
-    val q = QueryFactory.create(query)
-    val prolog = q.getPrologue.getPrefixMapping.getNsPrefixMap
+  private val query: Query = QueryFactory.create(queryText)
 
-    val prefix: Map[String, String] = invertMap(prolog)
+  /** Namespace -> prefix */
+  val prefixes: Map[String, String] =
+    query.getPrologue.getPrefixMapping.getNsPrefixMap.asScala.map(_.swap).toMap
 
-    logger.info("Prefixes: " + prefix)
+  /** Names of the SELECTed variables, without question mark */
+  val projectedVariables: Seq[String] = query.getResultVars.asScala
 
-    prefix
+  val isDistinct: Boolean = query.isDistinct
+
+  val limit: Option[Int] = if (query.hasLimit) Some(query.getLimit.toInt).filter(_ > 0) else None
+
+  private val triples: Seq[(String, String, String)] =
+    topLevelTriples.map(t => (show(t.getSubject), showPredicate(t.getPredicate), show(t.getObject)))
+
+  /** Star-shaped graph patterns: subject -> (predicate, object) pairs */
+  val stars: collection.Map[String, collection.Set[(String, String)]] = {
+    val bySubject = new mutable.HashMap[String, mutable.Set[(String, String)]] with mutable.MultiMap[String, (String, String)]
+    triples.foreach { case (s, p, o) => bySubject.addBinding(s, (p, o)) }
+    bySubject
   }
 
-  def getProject: (util.List[String], Boolean) = {
-    val q = QueryFactory.create(query)
-    val project = q.getResultVars
+  /** (star, predicate) -> object. TODO: assuming no (star, predicate) with two variables */
+  val objects: collection.Map[(String, String), String] =
+    mutable.HashMap(triples.map { case (s, p, o) => (s, p) -> o }: _*)
 
-    logger.info(s"Projected vars: $project")
-
-    (project, q.isDistinct)
-  }
-
-  def getFilters: ArrayListMultimap[String, (String, String)] = {
-    val q = QueryFactory.create(query)
-    val filters: ArrayListMultimap[String, (String, String)] = ArrayListMultimap.create[String, (String, String)]()
-
-    ElementWalker.walk(q.getQueryPattern, new ElementVisitorBase() { // ...when it's a block of triples...
-      override def visit(ef: ElementFilter): Unit = { // ...go through all the triples...
-        val bits = ef.getExpr.toString.replace("(", "").replace(")", "").split(" ", 3) // 3 not to split when the right operand is a string with possible white spaces
-        val operation = bits(1)
-        val leftOperand = bits(0)
-        val rightOperand = bits(2)
-
-        logger.info(s"Filter: $operation,($leftOperand,$rightOperand)")
-        filters.put(operation, (leftOperand, rightOperand))
-      }
-    })
-
-    filters
-  }
-
-  def getOrderBy: mutable.Set[(String, String)] = {
-    val q = QueryFactory.create(query)
-    var orderBys: mutable.Set[(String, String)] = mutable.Set()
-
-    if (q.hasOrderBy) {
-      q.getOrderBy.forEach(it => {
-        orderBys += ((it.direction.toString, it.expression.toString))
-      })
-    } else
-      orderBys = null
-
-    orderBys
-  }
-
-  def getGroupBy(variablePredicateStar: Map[String, (String, String)], prefixes: Map[String, String]): (ListBuffer[String], mutable.Set[(String, String)]) = {
-    val q = QueryFactory.create(query)
-    val groupByCols: ListBuffer[String] = ListBuffer()
-    val aggregationFunctions: mutable.Set[(String, String)] = mutable.Set()
-
-    if (q.hasGroupBy) {
-      val groupByVars = q.getGroupBy.getVars
-      groupByVars.asScala.foreach(gbv => {
-        val str = variablePredicateStar(gbv.toString())._1
-        val vr = variablePredicateStar(gbv.toString())._2
-        val ns_p = get_NS_predicate(vr)
-        val column = omitQuestionMark(str) + "_" + ns_p._2 + "_" + prefixes(ns_p._1)
-        groupByCols += column
-      })
-
-
-      val agg = q.getAggregators
-      logger.info("agg: " + agg)
-
-      agg.asScala.foreach(ag => {
-        val bits = ag.getAggregator.toPrefixString.split(" ")
-
-        val aggCol = "?" + bits(1).dropRight(1).substring(1) // ? added eg ?price in variablePredicateStar
-        val str = variablePredicateStar(aggCol)._1
-        val vr = variablePredicateStar(aggCol)._2
-        val ns_p = get_NS_predicate(vr)
-        val column = omitQuestionMark(str) + "_" + ns_p._2 + "_" + prefixes(ns_p._1)
-
-        aggregationFunctions += ((column, bits(0).substring(1))) // o_price_cbo -> sum
-      })
-      (groupByCols, aggregationFunctions)
-
-    } else
-      null
-
-  }
-
-  def getStars: (mutable.HashMap[String, mutable.Set[(String, String)]] with mutable.MultiMap[String, (String, String)], mutable.HashMap[(String, String), String]) = {
-
-    val q = QueryFactory.create(query)
-    val originalBGP = q.getQueryPattern.toString
-
-    val bgp = originalBGP.replaceAll("\n", "").replaceAll("\\s+", " ").replace("{", " ").replace("}", " ") // See example below + replace breaklines + remove extra white spaces
-    val triples = bgp.split("\\.(?![^\\<\\[]*[\\]\\>])")
-
-    logger.info("The BGP of the input query:  " + originalBGP)
-    logger.info("Number of triple-stars detected: " + triples.length)
-
-    val stars = new mutable.HashMap[String, mutable.Set[(String, String)]] with mutable.MultiMap[String, (String, String)]
-    // Multi-map to add/append elements to the value
-
-    // Save [star]_[predicate]
-    val star_pred_var: mutable.HashMap[(String, String), String] = mutable.HashMap()
-
-    triples.indices.foreach(i => { //i <- 0 until triples.length
-      val triple = triples(i).trim
-
-      logger.info(s"Triple: $triple")
-
-      if (!triple.contains(';')) { // only one predicate attached to the subject
-        val tripleBits = triple.split(" ")
-        stars.addBinding(tripleBits(0), (tripleBits(1), tripleBits(2)))
-        // addBinding` because standard methods like `+` will overwrite the complete key-value pair instead of adding the value to the existing key
-
-        star_pred_var.put((tripleBits(0), tripleBits(1)), tripleBits(2))
-      } else {
-        val triples = triple.split(";")
-        val firsTriple = triples(0)
-        val firsTripleBits = firsTriple.split(" ")
-        val sbj = firsTripleBits(0) // get the first triple which has s p o - rest will be only p o ;
-        stars.addBinding(sbj, (firsTripleBits(1), firsTripleBits(2))) // add that first triple
-        star_pred_var.put((sbj, firsTripleBits(1)), firsTripleBits(2))
-
-        for (i <- 1 until triples.length) {
-          val t = triples(i).trim.split(" ")
-          stars.addBinding(sbj, (t(0), t(1)))
-
-          star_pred_var.put((sbj, t(0)), t(1))
+  val filters: Seq[Filter] = {
+    val found = Seq.newBuilder[Filter]
+    ElementWalker.walk(query.getQueryPattern, new ElementVisitorBase {
+      override def visit(element: ElementFilter): Unit =
+        // Printed as e.g. (> ?price 10). 3 not to split a string value having white spaces
+        element.getExpr.toString.replace("(", "").replace(")", "").split(" ", 3) match {
+          case Array(operator, variable, value) => found += Filter(variable, operator, value)
+          case _ => throw new SquerallException(s"Filter not supported: ${element.getExpr}")
         }
-      }
     })
-
-    (stars, star_pred_var)
-    // TODO: Support OPTIONAL
+    found.result()
   }
 
-  def getTransformations(trans: String): (Map[String, (String, Array[String])], Map[String, Array[String]]) = {
-    // Transformations
-    val transformations = trans.trim().stripPrefix("(").split("&&") // [?k?a.l.+60, ?a?l.r.toInt]
-    var transmap_left: Map[String, (String, Array[String])] = Map()
-    var transmap_right: Map[String, Array[String]] = Map()
+  /** Object variable -> its column */
+  private val columnsByVariable: Map[String, () => String] =
+    (for ((star, pairs) <- stars.toSeq; (predicate, variable) <- pairs)
+      yield variable -> (() => predicateColumn(star, predicate, prefixes))).toMap
 
-    transformations.foreach(t => { // E.g. ?a?l.r.toInt.scl[61]
-      val tbits = t.trim.split("\\.", 2) // E.g.[?a?l, r.toInt.scl(_+61)]
-      val vars = tbits(0).substring(1).split("\\?") // [a, l]
-      val operation = tbits(1) // E.g. r.toInt.scl(_+60)
-      val temp = operation.split("\\.", 2) // E.g. [r, toInt.scl(_+61)]
-      val lORr = temp(0) // E.g. r
-      val functions = temp(1).split("\\.") // E.g. [toInt, scl(_+61)]
-      if (lORr == "l")
-        transmap_left += (vars(0) -> (vars(1), functions))
-      else
-        transmap_right += (vars(1) -> functions)
-    })
-    (transmap_left, transmap_right)
+  private def columnOf(variable: String): String = columnsByVariable.getOrElse(variable,
+    throw new SquerallException(s"$variable cannot be sorted, grouped or aggregated, as it is not the object of any triple"))()
+
+  val orderBy: Seq[SortColumn] =
+    Option(query.getOrderBy).toSeq.flatMap(_.asScala).map(condition =>
+      SortColumn(columnOf(condition.expression.toString), ascending = condition.direction != Query.ORDER_DESCENDING))
+
+  val groupBy: Option[GroupBy] =
+    if (query.hasGroupBy) {
+      val columns = query.getGroupBy.getVars.asScala.map(variable => columnOf(variable.toString))
+      val aggregates = query.getAggregators.asScala.map(_.getAggregator.toPrefixString).map(printed =>
+        // Printed as e.g. (sum ?price)
+        printed.stripPrefix("(").stripSuffix(")").split(" ") match {
+          case Array(function, variable) => Aggregate(columnOf(variable), function)
+          case _ => throw new SquerallException(s"Aggregation not supported: $printed")
+        })
+      Some(GroupBy(columns, aggregates.distinct))
+    } else None
+
+  logger.info(s"Prefixes: $prefixes")
+  logger.info(s"Projected variables: ${projectedVariables.mkString(", ")}")
+  logger.info(s"Stars: $stars")
+  logger.info(s"Filters: $filters")
+
+  // TODO: Support OPTIONAL
+  private def topLevelTriples: Seq[Triple] = {
+    val elements = query.getQueryPattern match {
+      case group: ElementGroup => group.getElements.asScala
+      case element => Seq(element)
+    }
+    elements.flatMap {
+      case block: ElementPathBlock => block.getPattern.asScala.map(path =>
+        if (path.isTriple) path.asTriple else throw new SquerallException(s"Property paths are not supported: $path"))
+      case block: ElementTriplesBlock => block.getPattern.asScala
+      case _: ElementFilter => Nil
+      case other =>
+        logger.warn(s"Ignoring a clause that is not supported: $other")
+        Nil
+    }
   }
 
-  def hasLimit: Boolean = QueryFactory.create(query).hasLimit
+  /** Without prefixes, otherwise Jena abbreviates IRIs of well-known vocabularies, e.g. rdfs:label */
+  private def show(node: Node): String = FmtUtils.stringForNode(node, NoPrefixes)
 
-  def getLimit: Int = QueryFactory.create(query).getLimit.toInt
-
+  private def showPredicate(node: Node): String = if (node == RDF.Nodes.`type`) RdfType else show(node)
 }

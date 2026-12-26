@@ -1,243 +1,132 @@
 package org.sqltonosql.loaders
 
-import org.apache.spark.rdd.RDD
-import org.apache.spark.sql.SparkSession
+import org.apache.spark.sql.types._
+import org.apache.spark.sql.{DataFrame, Row, SparkSession}
 
-case class Loader(configFile: String) {
+import java.sql.Date
 
+/** Loads the tables of BSBM SQL dumps into other data sources */
+object Loader {
 
-  def offer(inputPath: String, url: String, database: String, collection: String) {
+  private val OfferSchema = schema(
+    "_id" -> IntegerType, // instead of nr, to benefit from indexing
+    "product" -> IntegerType,
+    "producer" -> IntegerType,
+    "vendor" -> IntegerType,
+    "price" -> DoubleType,
+    "validFrom" -> DateType,
+    "validTo" -> DateType,
+    "deliveryDays" -> IntegerType,
+    "offerWebpage" -> StringType,
+    "publisher" -> IntegerType,
+    "publishDate" -> DateType)
 
-    val spark = SparkSession.builder
-      .master("local[*]")
-      .appName("SQL dump to NoSQL Loader")
+  private val ProductSchema = schema(
+    "nr" -> IntegerType,
+    "label" -> StringType,
+    "comment" -> StringType,
+    "producer" -> IntegerType,
+    "propertyNum1" -> IntegerType,
+    "propertyNum2" -> IntegerType,
+    "propertyNum3" -> IntegerType,
+    "propertyNum4" -> IntegerType,
+    "propertyNum5" -> IntegerType,
+    "propertyNum6" -> IntegerType,
+    "propertyTex1" -> StringType,
+    "propertyTex2" -> StringType,
+    "propertyTex3" -> StringType,
+    "propertyTex4" -> StringType,
+    "propertyTex5" -> StringType,
+    "propertyTex6" -> StringType,
+    "publisher" -> IntegerType,
+    "publishDate" -> DateType)
 
-      .getOrCreate
-    spark.sparkContext.setLogLevel("ERROR")
+  private val PersonSchema = schema(
+    "nr" -> IntegerType,
+    "name" -> StringType,
+    "mbox_sha1sum" -> StringType,
+    "country" -> StringType,
+    "publisher" -> IntegerType,
+    "publishDate" -> DateType)
 
+  private val ReviewSchema = schema(
+    "nr" -> IntegerType,
+    "product" -> IntegerType,
+    "producer" -> IntegerType,
+    "person" -> IntegerType,
+    "reviewDate" -> DateType,
+    "title" -> StringType,
+    "text" -> StringType,
+    "language" -> StringType,
+    "rating1" -> IntegerType,
+    "rating2" -> IntegerType,
+    "rating3" -> IntegerType,
+    "rating4" -> IntegerType,
+    "publisher" -> IntegerType,
+    "publishDate" -> DateType)
 
-    val sql = spark.sparkContext.textFile(inputPath)
+  /** Loads offers into MongoDB */
+  def offer(inputPath: String, url: String, database: String, collection: String): Unit = withSpark { spark =>
+    println(s"MongoDB: $url + $database + $collection")
 
-    val lines = sql.filter(_.contains("INSERT INTO"))
-
-    val lines1 = lines.map(l => l.substring(28)) // change - count "..("
-
-    val lines2 = lines1.map(l => l.dropRight(2))
-
-    val lines3 = lines2.flatMap(l => l.split("\\),\\("))
-
-    val lines4 = lines3.map(_.split(","))
-
-    import org.apache.spark.sql._
-    import org.apache.spark.sql.types._
-
-    val rowRDD: RDD[Row] = lines4.map(l => Row(l(0).toInt, l(1).toInt, l(2).toInt, l(3).toInt, l(4).toDouble, java.sql.Date.valueOf(l(5).replace("'", "")), java.sql.Date.valueOf(l(6).replace("'", "")), l(7).toInt, l(8), l(9).toInt, java.sql.Date.valueOf(l(10).replace("'", "")))).toJavaRDD
-
-    // NOTE _ID instead of NR to benefit from indexing
-    val fields = Seq(StructField("_id", IntegerType, nullable = true), StructField("product", IntegerType, nullable = true), StructField("producer", IntegerType, nullable = true), StructField("vendor", IntegerType, nullable = true), StructField("price", DoubleType, nullable = true), StructField("validFrom", DateType, nullable = true), StructField("validTo", DateType, nullable = true), StructField("deliveryDays", IntegerType, nullable = true), StructField("offerWebpage", StringType, nullable = true), StructField("publisher", IntegerType, nullable = true), StructField("publishDate", DateType, nullable = true))
-
-    val schema = StructType(fields)
-
-    val offersDF = spark.createDataFrame(rowRDD, schema)
-
-    offersDF.show()
-
-    offersDF.write.format("mongodb").option("connection.uri", "mongodb://" + url + "/" + database + "." + collection).option("database", database).option("collection", collection).mode("overwrite").save()
-
-
-    spark.stop()
+    val offers = readDump(spark, inputPath, "offer", OfferSchema)
+    offers.show()
+    offers.write.format("mongodb")
+      .option("connection.uri", s"mongodb://$url/$database.$collection")
+      .option("database", database)
+      .option("collection", collection)
+      .mode("overwrite")
+      .save()
   }
 
-  def product(inputPath: String, keyspace: String, table: String) {
+  /** Loads products into an existing table of Cassandra */
+  def product(inputPath: String, keyspace: String, table: String): Unit = withSpark { spark =>
+    println(s"Cassandra: $keyspace + $table")
+    spark.conf.set("spark.sql.catalog.productCat", "com.datastax.spark.connector.datasource.CassandraCatalog")
 
-    val spark = SparkSession
-      .builder
-      .appName("SQL example")
-      .master("local[*]")
-      .getOrCreate
-
-    spark.conf.set(s"spark.sql.catalog.productCat", "com.datastax.spark.connector.datasource.CassandraCatalog")
-
-
-
-
-    /*
-    spark.sql("CREATE DATABASE IF NOT EXISTS productCat.db WITH DBPROPERTIES (class='SimpleStrategy',replication_factor='1')")
-    spark.sql("CREATE TABLE productCat.db.product (nr Int, comment string,  label string," +
-      " producer Int, propertyNum1 Int, propertyNum2 Int, propertyNum3 Int, propertyNum4 Int, propertyNum5 Int," +
-      " propertyNum6 string, propertyTex1 string, propertyTex2 string, propertyTex3 string," +
-      " propertyTex4 string, propertyTex5 string, propertyTex6 string," +
-      " publishDate date, publisher Int) USING cassandra PARTITIONED BY (nr)")
-*/
-    //List their contents
-    //  spark.sql("SHOW NAMESPACES FROM productCat").show
-    // spark.sql("SHOW TABLES FROM productCat.db").show
-
-    spark.sparkContext.setLogLevel("ERROR")
-
-    val sql = spark.sparkContext.textFile(inputPath)
-
-    val lines = sql.filter(_.contains("INSERT INTO"))
-
-    val lines1 = lines.map(l => l.substring(30)) // change
-
-    val lines2 = lines1.map(l => l.dropRight(2))
-
-    val lines3 = lines2.flatMap(l => l.split("\\),\\("))
-
-    val lines4 = lines3.map(_.split(","))
-
-    import org.apache.spark.sql._
-
-    var linesA = lines4.map(l => if (l(4) == "null") Array(l(0), l(1), l(2), l(3), -1, l(5), l(6), l(7), l(8), l(9), l(10), l(11), l(12), l(13), l(14), l(15), l(16), l(17)) else l)
-
-    linesA = linesA.map(l => if (l(5) == "null")
-      Array(l(0), l(1), l(2), l(3), l(4), -1, l(6), l(7), l(8), l(9), l(10), l(11), l(12), l(13), l(14), l(15), l(16), l(17)) else l)
-
-    linesA = linesA.map(l => if (l(6) == "null")
-      Array(l(0), l(1), l(2), l(3), l(4), l(5), -1, l(7), l(8), l(9), l(10), l(11), l(12), l(13), l(14), l(15), l(16), l(17)) else l)
-    linesA = linesA.map(l => if (l(7) == "null")
-      Array(l(0), l(1), l(2), l(3), l(4), l(5), l(6), -1, l(8), -1, l(10), l(11), l(12), l(13), l(14), l(15), l(16), l(17)) else l)
-    linesA = linesA.map(l => if (l(8) == "null")
-      Array(l(0), l(1), l(2), l(3), l(4), l(5), l(6), l(7), -1, l(9), l(10), l(11), l(12), l(13), l(14), l(15), l(16), l(17)) else l)
-    linesA = linesA.map(l => if (l(9) == "null")
-      Array(l(0), l(1), l(2), l(3), l(4), l(5), l(6), l(7), l(8), -1, l(10), l(11), l(12), l(13), l(14), l(15), l(16), l(17)) else l)
-    linesA = linesA.map(l => if (l(16) == "null")
-      Array(l(0), l(1), l(2), l(3), l(4), l(5), l(6), l(7), l(8), l(8), l(10), l(11), l(12), l(13), l(14), l(15), -1, l(17)) else l)
-
-    val rowRDD = linesA.map(l => Row(
-      l(0).toString.toInt,
-      l(1),
-      l(2),
-      l(3).toString.toInt,
-      l(4).toString.toInt,
-      l(5).toString.toInt,
-      l(6).toString.toInt,
-      l(7).toString.toInt,
-      l(8).toString.toInt,
-      l(9).toString.toInt,
-      l(10).toString,
-      l(11).toString,
-      l(12).toString,
-      l(13).toString,
-      l(14).toString,
-      l(15).toString,
-      l(16).toString.toInt,
-      java.sql.Date.valueOf(l(17).toString.replace("'", "")))
-    )
-
-
-    import org.apache.spark.sql.types._
-
-    val fields = Seq(
-      StructField("nr", IntegerType, nullable = false),
-      StructField("label", StringType, nullable = true),
-      StructField("comment", StringType, nullable = true),
-      StructField("producer", IntegerType, nullable = true),
-
-      StructField("propertyNum1", IntegerType, nullable = true),
-      StructField("propertyNum2", IntegerType, nullable = true),
-      StructField("propertyNum3", IntegerType, nullable = true),
-      StructField("propertyNum4", IntegerType, nullable = true),
-      StructField("propertyNum5", IntegerType, nullable = true),
-      StructField("propertyNum6", IntegerType, nullable = true),
-      StructField("propertyTex1", StringType, nullable = true),
-      StructField("propertyTex2", StringType, nullable = true),
-      StructField("propertyTex3", StringType, nullable = true),
-      StructField("propertyTex4", StringType, nullable = true),
-      StructField("propertyTex5", StringType, nullable = true),
-      StructField("propertyTex6", StringType, nullable = true),
-      StructField("publisher", IntegerType, nullable = true),
-      StructField("publishDate", DateType, nullable = true)
-    )
-
-
-    val schema = StructType(fields)
-
-    val productsDF = spark.createDataFrame(rowRDD, schema)
-
-
-    productsDF.write.insertInto("productCat.db.product")
-
-    productsDF.writeTo("productCat.db.product").append()
-    productsDF.show()
-
-    // var df  = spark.read.table("productCat.db.product")
-
-    //  df.collect().foreach(println)
-    spark.stop()
+    val products = readDump(spark, inputPath, "product", ProductSchema)
+    products.writeTo(s"productCat.$keyspace.$table").append()
+    products.show()
   }
 
-  def person(inputPath: String, header: String, delimiter: String, mode: String, outputFile: String) {
-
-    val spark = SparkSession.builder.master("local[*]").appName("SQL dump to NoSQL Loader").getOrCreate;
-    spark.sparkContext.setLogLevel("ERROR")
-
-    val sql = spark.sparkContext.textFile(inputPath)
-
-    val lines = sql.filter(_.contains("INSERT INTO"))
-
-    val lines1 = lines.map(l => l.substring(29))
-
-    val lines2 = lines1.map(l => l.dropRight(2))
-
-    val lines3 = lines2.flatMap(l => l.split("\\),\\("))
-
-    import org.apache.spark.sql._
-    import org.apache.spark.sql.types._
-
-    val fields = Seq(StructField("nr", IntegerType, nullable = true), StructField("name", StringType, nullable = true), StructField("mbox_sha1sum", StringType, nullable = true), StructField("country", StringType, nullable = true), StructField("publisher", IntegerType, nullable = true), StructField("publishDate", DateType, nullable = true))
-
-    val schema = StructType(fields)
-
-    //val format = new java.text.SimpleDateFormat("yyyy-MM-dd")
-
-    val rowRDD = lines3.map(_.split(",")).map(attributes => Row(attributes(0).toInt, attributes(1), attributes(2), attributes(3), attributes(4).toInt, java.sql.Date.valueOf(attributes(5).replace("'", ""))))
-
-    val personsDF = spark.createDataFrame(rowRDD, schema)
-
-    personsDF.write.option("header", "true").csv(outputFile)
-
-    spark.stop()
+  /** Writes persons to CSV */
+  def person(inputPath: String, outputPath: String): Unit = withSpark { spark =>
+    println(s"CSV: $outputPath")
+    readDump(spark, inputPath, "person", PersonSchema).write.option("header", "true").csv(outputPath)
   }
 
-  def review(inputPath: String, outputFile: String) {
+  /** Writes reviews to Parquet */
+  def review(inputPath: String, outputPath: String): Unit = withSpark { spark =>
+    println(s"Parquet: $outputPath")
+    readDump(spark, inputPath, "review", ReviewSchema).write.parquet(outputPath)
+  }
 
+  private def withSpark(load: SparkSession => Unit): Unit = {
     val spark = SparkSession.builder.master("local[*]").appName("SQL dump to NoSQL Loader").getOrCreate
     spark.sparkContext.setLogLevel("ERROR")
-
-    val sql = spark.sparkContext.textFile(inputPath)
-
-    val lines = sql.filter(_.contains("INSERT INTO"))
-
-    val lines1 = lines.map(l => l.substring(29))
-
-    val lines2 = lines1.map(l => l.dropRight(2))
-
-    val lines3 = lines2.flatMap(l => l.split("\\),\\("))
-
-    val lines4 = lines3.map(_.split(","))
-
-    import org.apache.spark.sql._
-
-    var linesA = lines4.map(l => if (l(8) == "null") Array(l(0), l(1), l(2), l(3), l(4), l(5), l(6), l(7), -1, l(9), l(10), l(11), l(12), l(13)) else l)
-    linesA = linesA.map(l => if (l(9) == "null") Array(l(0), l(1), l(2), l(3), l(4), l(5), l(6), l(7), l(8), -1, l(10), l(11), l(12), l(13)) else l)
-    linesA = linesA.map(l => if (l(10) == "null") Array(l(0), l(1), l(2), l(3), l(4), l(5), l(6), l(7), l(8), l(9), -1, l(11), l(12), l(13)) else l)
-    linesA = linesA.map(l => if (l(11) == "null") Array(l(0), l(1), l(2), l(3), l(4), l(5), l(6), l(7), l(8), l(9), l(10), -1, l(12), l(13)) else l)
-
-    val rowRDD = linesA.map(l => Row(l(0).toString.toInt, l(1).toString.toInt, l(2).toString.toInt, l(3).toString.toInt, java.sql.Date.valueOf(l(4).toString.replace("'", "")), l(5).toString, l(6).toString, l(7).toString, l(8).toString.toInt, l(9).toString.toInt, l(10).toString.toInt, l(11).toString.toInt, l(12).toString.toInt, java.sql.Date.valueOf(l(13).toString.replace("'", ""))))
-
-    import org.apache.spark.sql.types._
-
-    val fields = Seq(StructField("nr", IntegerType, nullable = true), StructField("product", IntegerType, nullable = true), StructField("producer", IntegerType, nullable = true), StructField("person", IntegerType, nullable = true), StructField("reviewDate", DateType, nullable = true), StructField("title", StringType, nullable = true), StructField("text", StringType, nullable = true), StructField("language", StringType, nullable = true), StructField("rating1", IntegerType, nullable = true), StructField("rating2", IntegerType, nullable = true), StructField("rating3", IntegerType, nullable = true), StructField("rating4", IntegerType, nullable = true), StructField("publisher", IntegerType, nullable = true), StructField("publishDate", DateType, nullable = true))
-
-    val schema = StructType(fields)
-
-    val reviewsDF = spark.createDataFrame(rowRDD, schema)
-
-    reviewsDF.write.parquet(outputFile)
-
-    spark.stop()
+    try load(spark) finally spark.stop()
   }
 
+  private def schema(columns: (String, DataType)*): StructType =
+    StructType(columns.map { case (name, dataType) => StructField(name, dataType) })
+
+  /** Reads lines like: INSERT INTO `person` VALUES (1,'Ann',...),(2,'Bob',...); */
+  private def readDump(spark: SparkSession, inputPath: String, table: String, schema: StructType): DataFrame = {
+    val prefixLength = s"INSERT INTO `$table` VALUES (".length
+    val types = schema.map(_.dataType)
+
+    val rows = spark.sparkContext.textFile(inputPath)
+      .filter(_.contains("INSERT INTO"))
+      .flatMap(_.drop(prefixLength).dropRight(2).split("\\),\\("))
+      .map(row => Row.fromSeq(row.split(",").toSeq.zip(types).map { case (value, dataType) => parse(value, dataType) }))
+
+    spark.createDataFrame(rows, schema)
+  }
+
+  private def parse(value: String, dataType: DataType): Any = dataType match {
+    case IntegerType => if (value == "null") -1 else value.toInt
+    case DoubleType => value.toDouble
+    case DateType => Date.valueOf(value.replace("'", ""))
+    case _ => value
+  }
 }

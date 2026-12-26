@@ -1,157 +1,121 @@
 package org.squerall
 
-import com.google.common.collect.ArrayListMultimap
-import com.typesafe.scalalogging.Logger
-import org.squerall.Helpers._
-import play.api.libs.functional.syntax._
-import play.api.libs.json.{Json, Reads, __}
-
-import java.util
-import scala.collection.JavaConverters._
-import scala.collection.immutable.ListMap
-import scala.collection.mutable
-import scala.collection.mutable.ListBuffer
+import org.squerall.Naming._
 
 /**
- * Created by mmami on 06.07.17.
+ * Works out how stars are joined, and which columns are needed from each.
+ *
+ * Originally created by mmami on 06.07.17
  */
-class Planner(stars: mutable.HashMap[String, mutable.Set[(String, String)]] with mutable.MultiMap[String, (String, String)]) {
+class Planner(query: QueryAnalyser) extends Logging {
 
-  val logger: Logger = Logger("Squerall")
+  import query.prefixes
 
-  def getNeededPredicates(star_predicate_var: mutable.HashMap[(String, String), String], joins: ArrayListMultimap[String, (String, String)], select_vars: util.List[String], groupBys: (ListBuffer[String], mutable.Set[(String, String)]), prefixes: Map[String, String]): (mutable.Set[String], mutable.Set[(String, String)]) = {
+  /** Two stars are joined when the subject of one is an object of the other */
+  val joins: Seq[Join] =
+    for ((star, pairs) <- query.stars.toSeq; (predicate, obj) <- pairs if query.stars.contains(obj))
+      yield Join(star, obj, predicate, predicateColumn(star, predicate, prefixes))
 
-    logger.info("star_predicate_var: " + star_predicate_var)
-    val predicates: mutable.Set[String] = mutable.Set.empty
-    val predicatesForSelect: mutable.Set[(String, String)] = mutable.Set.empty
+  /** (left star, right star) -> predicate joining them */
+  private val joinPredicates: Map[(String, String), String] =
+    joins.map(join => (omitQuestionMark(join.left), omitQuestionMark(join.right)) -> join.predicate).toMap
 
-    val join_left_vars = joins.keySet()
-    val join_right_vars = joins.values().asScala.map(x => x._1).toSet // asScala, converts Java Collection to Scala Collection
+  private val neededPredicates: Set[String] = {
+    val occurrences = query.objects.values.groupBy(identity).mapValues(_.size)
+    val aggregatedColumns = query.groupBy.toSeq.flatMap(_.aggregates).map(_.column).toSet
 
-    val join_left_right_vars = join_right_vars.union(join_left_vars.asScala)
-
-    logger.info("--> All (left & right) join operands: " + join_left_right_vars)
-
-    star_predicate_var.foreach(t => {
-      val s_p = t._1
-      val o = t._2
-
-      val occurrences = star_predicate_var groupBy (_._2) mapValues (_.size) // To capture variables (objects) used in more than one predicate
-
-      if (select_vars.contains(o.replace("?", "")) || join_left_vars.contains(o) || join_right_vars.contains(o) || occurrences(o) > 1)
-        predicates.add(s_p._2)
-
-      if (select_vars.contains(o.replace("?", "")))
-        predicatesForSelect.add(s_p)
-
-      if (groupBys != null) {
-        // Forming e.g. "failure_isFailureOf_fsmt"
-        val groupByPredicate = s_p._1.replace("?", "") + "_" + omitNamespace(s_p._2) + "_" + prefixes(get_NS_predicate(s_p._2)._1)
-
-        if (groupBys._2.map(_._1).contains(groupByPredicate)) { // map to get only cols eg failure_isFailureOf from Set((failure_isFailureOf_fsmt,count))
-          predicates.add(s_p._2)
-        }
-      }
-    })
-    (predicates, predicatesForSelect)
+    query.objects.collect {
+      case ((star, predicate), variable) if isSelected(variable) ||
+        joins.exists(_.involves(variable)) ||
+        occurrences(variable) > 1 || // Variables used with more than one predicate
+        (predicate != RdfType && aggregatedColumns.contains(predicateColumn(star, predicate, prefixes))) => predicate
+    }.toSet
   }
 
-  def generateJoinPlan: (ArrayListMultimap[String, (String, String)], mutable.Set[String], mutable.Set[String], Map[(String, String), String]) = {
+  /** Columns to project out, in the order of SELECT and aggregations aside */
+  val selectedColumns: Seq[String] = query.projectedVariables.flatMap(name => {
+    val asObject = query.objects.toSeq.collect {
+      case ((star, predicate), variable) if omitQuestionMark(variable) == name => predicateColumn(star, predicate, prefixes)
+    }
+    val asSubject = query.stars.keys.map(omitQuestionMark).filter(_ == name)
+    asObject ++ asSubject
+  })
 
-    val keys = stars.keySet.toSeq
-    logger.info("Stars: " + keys.toString())
-    val joins: ArrayListMultimap[String, (String, String)] = ArrayListMultimap.create[String, (String, String)]()
-    var joinPairs: Map[(String, String), String] = Map()
+  logger.info(s"Joins: $joins")
+  logger.info(s"Needed predicates: $neededPredicates")
 
-    val joinedToFlag: mutable.Set[String] = mutable.Set()
-    val joinedFromFlag: mutable.Set[String] = mutable.Set()
+  private def isSelected(variable: String): Boolean =
+    query.projectedVariables.contains(omitQuestionMark(variable))
 
-    keys.indices.foreach(i => {
-      val currentSubject = keys(i)
-      val valueSet = stars(currentSubject)
-      valueSet.foreach(p_o => {
-        val o = p_o._2
-        if (keys.contains(o)) { // A previous star of o
-          val p = p_o._1
-          joins.put(currentSubject, (o, p))
-          joinPairs += (omitQuestionMark(currentSubject), omitQuestionMark(o)) -> p
-          joinedToFlag.add(o)
-          joinedFromFlag.add(currentSubject)
-        }
-      })
-    })
-    (joins, joinedToFlag, joinedFromFlag, joinPairs)
+  /** Joins can only be computed if every star is reachable from the others. Fail early otherwise */
+  def checkStarsConnected(): Unit = {
+    @scala.annotation.tailrec
+    def reach(reached: Set[String]): Set[String] = {
+      val next = reached ++ joins.filter(join => reached(join.left) || reached(join.right)).flatMap(j => Seq(j.left, j.right))
+      if (next.size == reached.size) reached else reach(next)
+    }
+
+    val stars = query.stars.keySet.toSet
+    val reached = reach(stars.take(1))
+    val unreached = stars -- reached
+    if (unreached.nonEmpty)
+      throw new SquerallException(
+        s"Query not supported: no join connects ${unreached.mkString(", ")} to ${reached.mkString(", ")}")
   }
 
-  def reorder(joins: ArrayListMultimap[String, (String, String)], starWeights: Map[String, Double]): ListMap[(String, String), Double] = {
-    logger.info("...REORDERING JOINS, if needed...")
-    val joinsToReorder: ListBuffer[(String, String)] = ListBuffer()
-    joins.entries().forEach(j => {
-      joinsToReorder += ((j.getKey, j.getValue._1))
-    })
-    val scoredJoins = getScoredJoins(joins, starWeights)
-    val sortedScoredJoins = ListMap(scoredJoins.toSeq.sortWith(_._2 > _._2): _*)
-    sortedScoredJoins
+  /** @param queryTransformations transformations declared in the query. Those of the mappings take precedence */
+  def starQuery(star: String, sources: Seq[DataSource], queryTransformations: Seq[JoinTransformation]): StarQuery = {
+    if (sources.isEmpty) throw new SquerallException(s"No relevant source detected for $star")
+
+    StarQuery(
+      star,
+      sources.map(source => SourceQuery(source, columnsOf(star, source))),
+      transformationsOf(star, queryTransformations ++ sources.flatMap(mappedTransformations(star, _))),
+      filtersOf(star))
   }
 
-  def getScoredJoins(joins: ArrayListMultimap[String, (String, String)], scores: Map[String, Double]): Map[(String, String), Double] = {
-    var scoredJoins: Map[(String, String), Double] = Map()
-    joins.entries().forEach(j => {
-      scoredJoins += (j.getKey, j.getValue._1) -> (scores(j.getKey) + scores(j.getValue._1))
-    })
-    scoredJoins
+  private def columnsOf(star: String, source: DataSource): Seq[SelectColumn] = {
+    val filtered = query.filters.map(_.variable).toSet
+
+    val subject = if (isSelected(star)) Some(SelectColumn(source.idAttribute, omitQuestionMark(star))) else None
+    val objects = source.attributes.collect {
+      case (predicate, attribute) if neededPredicates(predicate) || filtered(query.objects((star, predicate))) =>
+        SelectColumn(s"`$attribute`", predicateColumn(star, predicate, prefixes))
+    }
+    val id = if (joins.exists(_.involves(star))) Some(SelectColumn(source.idAttribute, idColumn(star))) else None
+
+    subject.toSeq ++ objects ++ id
   }
 
-  def sortStarsByWeight(starDataTypesMap: Map[String, mutable.Set[String]], filters: Map[String, Integer], configFile: String): Map[String, Double] = {
+  private def filtersOf(star: String): Seq[ColumnFilter] =
+    for {
+      filter <- query.filters
+      // Only one predicate is expected to have a given variable in the same star
+      predicate <- query.objects.collectFirst { case ((`star`, predicate), filter.variable) => predicate }
+    } yield ColumnFilter(predicateColumn(star, predicate, prefixes), filter.operator, filter.value)
 
-    val queryString = scala.io.Source.fromFile(configFile)
-    val configJSON = try queryString.mkString finally queryString.close()
-
-    case class ConfigObject(datasource: String, weight: Double)
-
-    implicit val userReads: Reads[ConfigObject] = (
-      (__ \ 'datasource).read[String] and
-        (__ \ 'weight).read[Double]
-      ) (ConfigObject)
-
-    val weights = (Json.parse(configJSON) \ "weights").as[Seq[ConfigObject]]
-
-    var scoresByDatasource: Map[String, Double] = Map()
-
-    weights.foreach(w => {
-      scoresByDatasource += w.datasource -> w.weight
-    })
-    logger.info(s"- We use the following scores of the data source types: $scoresByDatasource")
-
-    val scores = starScores(starDataTypesMap, scoresByDatasource, filters)
-
-    scores
+  /** Functions of the mappings, for each join they have an effect on */
+  private def mappedTransformations(star: String, source: DataSource): Seq[JoinTransformation] = {
+    val name = omitQuestionMark(star)
+    for {
+      function <- source.functions
+      ((left, right), joinPredicate) <- joinPredicates.toSeq
+      // The left join operand is a predicate, the right one is an ID
+      if function.predicate.fold(right == name)(predicate => left == name && joinPredicate == predicate)
+    } yield JoinTransformation(left, right, onLeft = function.predicate.isDefined, Seq(Transformation.parse(function.transformation)))
   }
 
-  def starScores(starDataTypesMap: Map[String, mutable.Set[String]], weightsByDatasource: Map[String, Double], filters: Map[String, Integer]): Map[String, Double] = {
-    var scores: Map[String, Double] = Map()
+  private def transformationsOf(star: String, transformations: Seq[JoinTransformation]): Seq[ColumnTransformation] = {
+    val name = omitQuestionMark(star)
 
-    var datasourceTypeWeight = 0.0 // Coucou!
-
-    starDataTypesMap.foreach(s => {
-      val star = s._1 // eg. ?r
-      val datasourceTypeURI_s = s._2 // eg. http://purl.org/db/nosql#cassandra
-
-      val nbrFilters = filters(star).toInt
-
-      if (datasourceTypeURI_s.size == 1) { // only one relevant datasource
-        val datasourceType = datasourceTypeURI_s.head.split("#")(1) // eg. cassandra
-
-        // datasourceTypeWeight = weightsByDatasource(datasourceType) + nbrFilters
-        if (nbrFilters > 0)
-          datasourceTypeWeight = weightsByDatasource(datasourceType) + 1
-        else
-          datasourceTypeWeight = weightsByDatasource(datasourceType)
-        // Add up the number of filters to the score of the star
-      }
-      // else, we keep 0, as we are assuming if there are more than 1 data sources, queryig & union-ing them would be expensive
-      scores += (star -> datasourceTypeWeight)
+    val onPredicate = transformations.filter(t => t.onLeft && t.left == name).lastOption.map(t => {
+      val predicate = joinPredicates.getOrElse((t.left, t.right),
+        throw new SquerallException(s"Cannot transform the join of ?${t.left} with ?${t.right}, the query has none"))
+      ColumnTransformation(predicateColumn(star, predicate, prefixes), t.transformations)
     })
-    scores
+    val onId = transformations.filter(t => !t.onLeft && t.right == name).lastOption
+      .map(t => ColumnTransformation(idColumn(star), t.transformations))
+
+    onPredicate.toSeq ++ onId
   }
 }
