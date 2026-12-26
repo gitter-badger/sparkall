@@ -32,7 +32,7 @@ echo -e "|   - You can also run Squerall over a single query, specify its file i
 echo -e "|   - Open results.txt file to view the detailed execution steps, actual results, as well as number of results and execution times."
 echo -e "|"
 echo -e "| ${GREEN}Contact:${NC}"
-echo -e "|   Mohamed Nadjib Mami, EIS @ Fraunhofer IAIS"
+echo -e "|   Mohamed Nadjib Mami"
 echo -e "|   ${BLUE}mohamed.nadjib.mami@iais.fraunhofer.de"${NC}
 echo -e "|   2018"
 echo -e "\\--------------------------------------------------------------------------------/"

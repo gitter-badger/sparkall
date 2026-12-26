@@ -29,10 +29,10 @@ Modifiers   := (LIMITk)? (ORDER BY(ASC|DESC)? Var)? (GROUP BYVar+)?
 ```
 
 ## Docker
-We provide a [Dockerfile](https://github.com/EIS-Bonn/sparkall/blob/master/Dockerfile) to reproduce the conducted experiments. It downloads Spark and installs three databases: Cassandra, MongoDB and MySQL. It downloads the BSBM data generator and generates a small dataset. It then runs a tailored (for BSBM) Spark-based data loader, which loads BSBM data to the aformentioned databases and files. Finally it gets the queries from this repository and runs over them Sparkall.
+We provide a [Dockerfile](../../Dockerfile) to reproduce the conducted experiments. It downloads Spark and installs three databases: Cassandra, MongoDB and MySQL. It downloads the BSBM data generator and generates a small dataset. It then runs a tailored (for BSBM) Spark-based data loader, which loads BSBM data to the aformentioned databases and files. Finally it gets the queries from this repository and runs over them Sparkall.
 
-- Build the image as usual. Change directory to where the Dockerfile is and run: `docker build -t sparkall .`.
-- Run the image as usual. Run: `docker run -it sparkall`*. You will get a welcome screen explaining to you what you see and how to proceed.
+- Build the image as usual. Change directory to where the Dockerfile is and run: `docker build -t squerall .`.
+- Run the image as usual. Run: `docker run -it squerall`*. You will get a welcome screen explaining to you what you see and how to proceed.
 
 You will be logged in to a functioning Ubuntu system with root user. The system has Cassandra, MongoDB and MySQL preloaded with the experiments data. For example you can see your data inside those databases, just log to their respective CLIs:
 ```
@@ -42,5 +42,5 @@ mysql -u root -p # MYSQL, type 'root' as password
 ```
 However, you could use this system to load other data and run other queries. Just remember to provide `config` and `mappings` files, go back to repository README for explanation.
 
-**Note:** if you get `cannot create /proc/sys/vm/drop_caches: Read-only file system` error running `load-data.sh` script, start docker run command with the `--previleged` option (see [1](https://unix.stackexchange.com/questions/209244/which-linux-capability-do-i-need-in-order-to-write-to-proc-sys-vm-drop-caches/209412#209412)).
-If you get `cannot open shared object file: Permission denied` error running `run-sparkall.sh`, restart Docker daemon with `-s="devicemapper"` option (see [2](https://stackoverflow.com/questions/22473830/docker-and-mysql-libz-so-1-cannot-open-shared-object-file-permission-denied) [3](https://github.com/moby/moby/issues/7512)). This issue does not affect the query execution process, the program finishes till the end and results are shown. It rather originates from the process of clearing the cache. If you find a solution/workaround, please contribute it to the project.
+**Note:** if you get `cannot create /proc/sys/vm/drop_caches: Read-only file system` error running `load-data.sh` script, start docker run command with the `--privileged` option (see [1](https://unix.stackexchange.com/questions/209244/which-linux-capability-do-i-need-in-order-to-write-to-proc-sys-vm-drop-caches/209412#209412)).
+If you get `cannot open shared object file: Permission denied` error running `run-squerall.sh`, restart Docker daemon with `-s="devicemapper"` option (see [2](https://stackoverflow.com/questions/22473830/docker-and-mysql-libz-so-1-cannot-open-shared-object-file-permission-denied) [3](https://github.com/moby/moby/issues/7512)). This issue does not affect the query execution process, the program finishes till the end and results are shown. It rather originates from the process of clearing the cache. If you find a solution/workaround, please contribute it to the project.

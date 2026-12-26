@@ -1,108 +1,44 @@
 package org.sqltonosql
 
-import com.fasterxml.jackson.databind.{JsonNode, ObjectMapper}
-import io.gatling.jsonpath._
+import com.fasterxml.jackson.databind.ObjectMapper
+import io.gatling.jsonpath.JsonPath
 import org.sqltonosql.loaders.Loader
 
-object Main extends App {
-  val inputSQLDump = "/home/sali/data/input/04Product.sql"// /path/to/08Offer.sql
-  val entityName = "Product" // e.g. "Offer"
-  val configFile = "/home/sali/root/input/config" // "/path to config file containing how to access database to store Offer, see evaluation/ folder for example "
+import java.io.File
 
-  val fileSource = scala.io.Source.fromFile(configFile)
-  val fileContent = fileSource.getLines().mkString
-  fileSource.close()
+/**
+ * Loads a BSBM SQL dump into the data source that the config file of Squerall declares for its entity.
+ *
+ * Arguments: SQL dump, entity (Offer, Product, Review or Person), config file. See evaluation/ folder for an example
+ */
+object Main {
 
-  val json = new ObjectMapper().readValue(fileContent, classOf[JsonNode])
+  // Used when running without arguments, e.g. from an IDE
+  private val DefaultArgs = Array("/home/sali/data/input/04Product.sql", "Product", "/home/sali/root/input/config")
 
+  def main(args: Array[String]): Unit = (if (args.isEmpty) DefaultArgs else args) match {
+    case Array(sqlDump, entity, configFile) => load(sqlDump, entity, configFile)
+    case _ =>
+      System.err.println("Usage: Main <SQL dump> <Offer|Product|Review|Person> <config file>")
+      sys.exit(1)
+  }
 
-  entityName match {
-    case ("Offer") =>
-      val resURl = JsonPath.query("$.sources[?(@.entity == 'Offer')].options.url", json).right.map(_.toVector)
-      val url = resURl match {
-        case Right(Vector(url)) => url.asText
-        case _ => /*default -> fail*/
+  private def load(sqlDump: String, entity: String, configFile: String): Unit = {
+    val config = new ObjectMapper().readTree(new File(configFile))
+
+    def setting(path: String): String =
+      JsonPath.query(s"$$.sources[?(@.entity == '$entity')].$path", config).map(_.toList) match {
+        case Right(List(value)) => value.asText
+        case _ => throw new IllegalArgumentException(s"Expected exactly one '$path' for the entity $entity in $configFile")
       }
 
-      val resDatabase = JsonPath.query("$.sources[?(@.entity == 'Offer')].options.database", json).right.map(_.toVector)
-      val database = resDatabase match {
-        case Right(Vector(database)) => database.asText
-        case _ => /*default -> fail*/
-      }
-
-      val resCollection = JsonPath.query("$.sources[?(@.entity == 'Offer')].options.collection", json).right.map(_.toVector)
-      val collection = resCollection match {
-        case Right(Vector(collection)) => collection.asText
-        case _ => /*default -> fail*/
-      }
-
-      println(s"MongoDB: $url + $database + $collection")
-
-      val loader = Loader(configFile)
-
-      loader.offer(inputSQLDump, url.toString, database.toString, collection.toString)
-
-    case ("Product") =>
-      val resKeyspacel = JsonPath.query("$.sources[?(@.entity == 'Product')].options.keyspace", json).right.map(_.toVector)
-      val keyspace = resKeyspacel match {
-        case Right(Vector(keyspace)) => keyspace.asText
-        case _ => /*default -> fail*/
-      }
-
-      val resTable = JsonPath.query("$.sources[?(@.entity == 'Product')].options.table", json).right.map(_.toVector)
-      val table = resTable match {
-        case Right(Vector(table)) => table.asText
-        case _ => /*default -> fail*/
-      }
-
-      println(s"Cassandra: $keyspace + $table")
-
-      val loader = new Loader(configFile)
-
-      loader.product(inputSQLDump, keyspace.toString, table.toString)
-
-    case ("Review") =>
-      val resOutputFile = JsonPath.query("$.sources[?(@.entity == 'Review')].source", json).right.map(_.toVector)
-      val outputFile = resOutputFile match {
-        case Right(Vector(outputFile)) => outputFile.asText
-        case _ => /*default -> fail*/
-      }
-
-      println(s"Parquet: $outputFile")
-
-      val loader = Loader(configFile)
-
-      loader.review(inputSQLDump, outputFile.toString)
-
-    case ("Person") =>
-      val resHeader = JsonPath.query("$.sources[?(@.entity == 'Person')].options.header", json).right.map(_.toVector)
-      val header = resHeader match {
-        case Right(Vector(header)) => header.asText
-        case _ => /*default -> fail*/
-      }
-
-      val resDelimiter = JsonPath.query("$.sources[?(@.entity == 'Person')].options.delimiter", json).right.map(_.toVector)
-      val delimiter = resDelimiter match {
-        case Right(Vector(delimiter)) => delimiter.asText
-        case _ => /*default -> fail*/
-      }
-
-      val resMode = JsonPath.query("$.sources[?(@.entity == 'Person')].options.mode", json).right.map(_.toVector)
-      val mode = resMode match {
-        case Right(Vector(mode)) => mode.asText
-        case _ => /*default -> fail*/
-      }
-
-      val resOutputFile = JsonPath.query("$.sources[?(@.entity == 'Person')].source", json).right.map(_.toVector)
-      val outputFile = resOutputFile match {
-        case Right(Vector(outputFile)) => outputFile.asText
-        case _ => /*default -> fail*/
-      }
-
-      println(s"CSV: $header + $delimiter + $mode + $outputFile")
-
-      val loader = Loader(configFile)
-
-      loader.person(inputSQLDump, header.toString, delimiter.toString, mode.toString, outputFile.toString)
+    entity match {
+      case "Offer" =>
+        Loader.offer(sqlDump, setting("options.url"), setting("options.database"), setting("options.collection"))
+      case "Product" => Loader.product(sqlDump, setting("options.keyspace"), setting("options.table"))
+      case "Review" => Loader.review(sqlDump, setting("source"))
+      case "Person" => Loader.person(sqlDump, setting("source"))
+      case _ => throw new IllegalArgumentException(s"Unknown entity: $entity")
+    }
   }
 }

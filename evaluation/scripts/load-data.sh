@@ -1,71 +1,68 @@
 #!/bin/bash
+# Starts the databases and loads the BSBM data into them
+
+LOADER=/usr/local/Squerall/sqltonosql_2.12-1.0.0.jar
+INPUT=/root/data/input
+CONFIG=/root/input/config
+
+# Waits until a command succeeds, for 2 minutes at most
+wait_for() {
+    local name=$1; shift
+    for _ in {1..60}; do
+        "$@" &> /dev/null && return
+        sleep 2
+    done
+    echo "$name did not start in time" >&2
+    exit 1
+}
+
 cassandra -R &> /dev/null &
 mongod &> /dev/null &
 echo "Hi, MongoDB and Cassandra are starting..."
+wait_for MongoDB mongo --quiet --eval 'db.version()'
+wait_for Cassandra cqlsh -e 'DESCRIBE KEYSPACES'
 
-# Preprocess data: take values from SQL dump into the sources
-mvn clean install -f /root/SQLtoNOSQL/pom.xml
 echo "***************************Loading data to CSV***************************"
-#mvn exec:java -f /root/SQLtoNOSQL/pom.xml -X -Dexec.args="/root/data/input/09Person.sql Person /root/input/config"
-java -jar /root/SQLtoNOSQL/target/sqltonosql_2.11-0.1.0.jar /root/data/input/09Person.sql Person /root/input/config
+java -jar $LOADER $INPUT/09Person.sql Person $CONFIG
 
 echo "***************************Loading data to Parquet***********************"
-#mvn exec:java -f /root/SQLtoNOSQL/pom.xml -X -Dexec.args="/root/data/input/10Review.sql Review /root/input/config"
-java -jar /root/SQLtoNOSQL/target/sqltonosql_2.11-0.1.0.jar /root/data/input/10Review.sql Review /root/input/config
+java -jar $LOADER $INPUT/10Review.sql Review $CONFIG
 
 echo "***************************Preparing Cassandra DB************************"
 cqlsh -e "CREATE KEYSPACE db WITH replication = {'class': 'SimpleStrategy', 'replication_factor': '1'}  AND durable_writes = true;"
 cqlsh -e 'CREATE TABLE db.product (nr int PRIMARY KEY, comment text,  label text, producer int, "propertyNum1" int, "propertyNum2" int, "propertyNum3" int, "propertyNum4" int, "propertyNum5" int, "propertyNum6" int, "propertyTex1" text, "propertyTex2" text, "propertyTex3" text, "propertyTex4" text, "propertyTex5" text, "propertyTex6" text, "publishDate" date, publisher int);'
 
 echo "***************************Loading data to Cassandra*********************"
-#mvn exec:java -f /root/SQLtoNOSQL/pom.xml -X -Dexec.args="/root/data/input/04Product.sql Product /root/input/config"
-java -jar /root/SQLtoNOSQL/target/sqltonosql_2.11-0.1.0.jar /root/data/input/04Product.sql Product /root/input/config
+java -jar $LOADER $INPUT/04Product.sql Product $CONFIG
 
 echo "***************************Loading data to MongoDB***********************"
-#mvn exec:java -f /root/SQLtoNOSQL/pom.xml -X -Dexec.args="/root/data/input/08Offer.sql Offer /root/input/config"
-java -jar /root/SQLtoNOSQL/target/sqltonosql_2.11-0.1.0.jar /root/data/input/08Offer.sql Offer /root/input/config
+java -jar $LOADER $INPUT/08Offer.sql Offer $CONFIG
 
-# Start SSH in case it's not started (check later if needed)
-service ssh restart
+echo "***************************Loading data to MySQL*************************"
+service mysql start
+# The dump creates its own database, benchmark
+mysql -u root --password=root < $INPUT/03Producer.sql
 
-# Format namenode
-/usr/local/hadoop/bin/hdfs namenode -format
-
-# Start HDFS
+echo "***************************Copying CSV and Parquet to HDFS***************"
+service ssh start
+/usr/local/hadoop/bin/hdfs namenode -format -nonInteractive
 /usr/local/hadoop/sbin/start-dfs.sh
+/usr/local/hadoop/bin/hdfs dfsadmin -safemode wait
+/usr/local/hadoop/bin/hadoop fs -mkdir -p /root/data
+/usr/local/hadoop/bin/hadoop fs -put /root/data/person.csv /root/data/review.parquet /root/data/
 
-# Start MySQL
-# chown -R mysql:mysql /var/lib/mysql /var/run/mysqld
-/etc/init.d/mysql start
+echo "***************************Preparing Hive and Presto*********************"
+mysql -u root --password=root -e "CREATE DATABASE hive; CREATE USER 'hiveuser'@'localhost' IDENTIFIED WITH mysql_native_password BY 'hiveuser'; GRANT ALL PRIVILEGES ON hive.* TO 'hiveuser'@'localhost';"
+/usr/local/hive/bin/schematool -initSchema -dbType mysql
+/usr/local/hive/bin/hive --service metastore &> /var/log/hive-metastore.log &
+wait_for "Hive metastore" bash -c '< /dev/tcp/localhost/9083'
 
-# Create hive database
-mysql -u root --password=root -e "CREATE DATABASE hive"
+# Columns are in the order of the CSV file
+/usr/local/hive/bin/hive -e "CREATE EXTERNAL TABLE IF NOT EXISTS default.person (nr INT, name VARCHAR(200), mbox_sha1sum VARCHAR(200), country VARCHAR(200), publisher INT, publishDate DATE) ROW FORMAT DELIMITED FIELDS TERMINATED BY ',' STORED AS TEXTFILE LOCATION 'hdfs://localhost:9000/root/data/person.csv' TBLPROPERTIES ('skip.header.line.count'='1');"
 
-# Create hive user
-mysql -u root --password=root -e "GRANT ALL PRIVILEGES ON hive.* TO 'hiveuser'@'localhost' IDENTIFIED BY 'hiveuser';"
-
-# Run schematools to create hive schema
-/usr/local/hive/bin/schematool -initSchema -dbType mysql --verbose
-
-# Move CSV and Parquet to HDFS
-/usr/local/hadoop/bin/hadoop fs -mkdir /root
-/usr/local/hadoop/bin/hadoop fs -mkdir /root/data
-/usr/local/hadoop/bin/hadoop fs -put /root/data/person.csv /root/data/
-/usr/local/hadoop/bin/hadoop fs -put /root/data/review.parquet /root/data/
-
-# Start Hive metastore
-/usr/local/hive/bin/hive --service metastore &
-
-# Create CSV external table using Hive CLI
-/usr/local/hive/bin/hive -e "CREATE EXTERNAL TABLE IF NOT EXISTS default.person (nr INT, country VARCHAR(200), mbox_sha1sum VARCHAR(200), name VARCHAR(200), publishDate DATE, publisher INT) ROW FORMAT DELIMITED FIELDS TERMINATED BY ',' STORED AS TEXTFILE LOCATION 'hdfs://localhost:9000/root/data/person.csv' TBLPROPERTIES ('skip.header.line.count'='1');"
-
-# Start Presto server
-/usr/local/presto/bin/launcher start
-echo "Waiting for Presto to start..."
-sleep 30
-# Start Parquet external table using Presto CLI
-/usr/local/presto/presto --execute "CREATE TABLE hive.default.review (nr int, product int, producer int, person int, reviewDate timestamp, title varchar, text varchar,language char(2), rating1 int, rating2 int, rating3 int, rating4 int, publisher int, publishDate date) with (format = 'parquet', external_location = 'hdfs://localhost:9000/root/data/review.parquet');"
-
-mysql -u root --password=root mysql < /root/data/input/03Producer.sql
+# This version of Presto does not run on Java 11
+PATH=/usr/lib/jvm/java-8-openjdk-amd64/bin:$PATH /usr/local/presto/bin/launcher start
+wait_for Presto /usr/local/presto/presto --execute "SELECT 1"
+/usr/local/presto/presto --execute "CREATE TABLE hive.default.review (nr int, product int, producer int, person int, reviewDate date, title varchar, text varchar, language varchar, rating1 int, rating2 int, rating3 int, rating4 int, publisher int, publishDate date) with (format = 'parquet', external_location = 'hdfs://localhost:9000/root/data/review.parquet');"
 
 bash /root/welcome.sh

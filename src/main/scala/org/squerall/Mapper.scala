@@ -1,303 +1,155 @@
-/**
- * Created by mmami on 30.01.17.
- */
 package org.squerall
 
-import com.typesafe.scalalogging.Logger
-import org.apache.jena.query.{QueryExecutionFactory, QueryFactory}
+import org.apache.jena.query.{QueryExecutionFactory, QueryFactory, QuerySolution}
+import org.apache.jena.rdf.model.Model
 import org.apache.jena.riot.RDFDataMgr
-import play.api.libs.functional.syntax._
-import play.api.libs.json._
+import org.squerall.Naming._
+import play.api.libs.json.{Json, Reads}
 
-import scala.collection.mutable
-import scala.collection.mutable.ListBuffer
+import scala.collection.JavaConverters._
 
-class Mapper(mappingsFile: String) {
+/**
+ * Finds the data sources relevant to a query, using the RML mappings and the config file.
+ *
+ * Originally created by mmami on 30.01.17
+ */
+class Mapper(mappingsFile: String, configFile: String) extends Logging {
 
-  val logger: Logger = Logger("Squerall")
+  import Mapper._
 
-  def findDataSources(
-                       stars: mutable.HashMap[
-                         String,
-                         mutable.Set[(String, String)]
-                       ] with mutable.MultiMap[
-                         String,
-                         (String, String)
-                       ],
-                       configFile: String
-                     ):
-  // returns
-  mutable.Set[(String,
-    mutable.Set[(mutable.HashMap[String, String], String, String, mutable.HashMap[String, (String, Boolean)])],
-    mutable.HashMap[String, (Map[String, String], String)]
-    )] = {
+  private lazy val mappings: Model = RDFDataMgr.loadModel(mappingsFile)
 
-    //logger.info(queryString)
-    val starSources:
-      mutable.Set[(
-        String, // Star core
-          mutable.Set[(mutable.HashMap[String, String], String, String, mutable.HashMap[String, (String, Boolean)])], // A set of data sources relevant to the Star (pred_attr, src, srcType)
-          mutable.HashMap[String, (Map[String, String], String)] // A set of options of each relevant data source
-        )] = mutable.Set()
+  private lazy val configBySource: Map[String, SourceConfig] =
+    (Json.parse(Files.read(configFile)) \ "sources").as[Seq[SourceConfig]].map(config => config.source -> config).toMap
 
-    var count = 0
+  /** Sources having all the predicates of the star, and its class if there is any */
+  def findDataSources(star: String, predicatesObjects: collection.Set[(String, String)]): Seq[DataSource] = {
+    logger.info(s"Looking for data sources relevant to $star, having: $predicatesObjects")
 
-    stars.foreach(s => {
-      val subject = s._1 // core of the star
-      val predicates_objects = s._2
+    val (types, others) = predicatesObjects.toSeq.partition(_._1 == RdfType)
+    val predicates = others.map(_._1).distinct
 
-      logger.info(s"- Going to find datasources relevant to $subject...")
-      val ds = findDataSource(predicates_objects) // One or more relevant data sources
-      count = count + 1
-
-      // Options of relevant sources of one star
-      val optionsentityPerStar: mutable.HashMap[String, (Map[String, String], String)] = new mutable.HashMap()
-
-      // Iterate through the relevant data sources to get options
-      // One star can have many relevant sources (containing its predicates)
-
-      ds.foreach(d => {
-        val src = d._2
-        val queryString = scala.io.Source.fromFile(configFile)
-        val configJSON = try queryString.mkString finally queryString.close()
-
-        case class ConfigObject(source: String, options: Map[String, String], entity: String)
-
-        implicit val userReads: Reads[ConfigObject] = (
-          (__ \ 'source).read[String] and
-            (__ \ 'options).read[Map[String, String]] and
-            (__ \ 'entity).read[String]
-          ) (ConfigObject)
-
-        val sources = (Json.parse(configJSON) \ "sources").as[Seq[ConfigObject]]
-
-        sources.foreach(s => {
-          if (s.source == src) {
-            val source = s.source
-            val options = s.options
-            val entity = s.entity
-            optionsentityPerStar.put(source, (options, entity))
-          }
-        })
-      })
-      starSources.add((subject, ds, optionsentityPerStar))
-    })
-    // return: subject (star core), list of (data source, options)
-    starSources
-  }
-
-  private def findDataSource(predicates_objects: mutable.Set[(String, String)]): mutable.Set[(mutable.HashMap[String, String], String, String, mutable.HashMap[String, (String, Boolean)])] = {
-    var listOfPredicatesForQuery = ""
-    val listOfPredicates: mutable.Set[String] = mutable.Set()
-    val returnedSources: mutable.Set[(mutable.HashMap[String, String], String, String, mutable.HashMap[String, (String, Boolean)])] = mutable.Set()
-
-    var temp = 0
-
-    logger.info("...with the (Predicate,Object) pairs: " + predicates_objects)
-
-
-    predicates_objects.foreach(v => {
-      val predicate = v._1
-
-      if (predicate == "rdf:type" || predicate == "a") {
-        logger.info("...of class: " + v._2)
-        listOfPredicatesForQuery += "?mp rr:subjectMap ?sm . ?sm rr:class " + v._2 + " . "
-
-      } else {
-        listOfPredicatesForQuery += "?mp rr:predicateObjectMap ?pom" + temp + " . " +
-          "?pom" + temp + " rr:predicate " + predicate + " . " +
-          "?pom" + temp + " rr:objectMap ?om" + temp + " . "
-
-        listOfPredicates.add(predicate)
-        temp += 1
-
-      }
-    })
-
-
-    val queryString = "PREFIX rml: <http://semweb.mmlab.be/ns/rml#>" +
-      "PREFIX rr: <http://www.w3.org/ns/r2rml#>" +
-      "PREFIX foaf: <http://xmlns.com/foaf/spec/>" +
-      "PREFIX nosql: <http://purl.org/db/nosql#>" +
-      "SELECT distinct ?src ?type WHERE {" +
-      "?mp rml:logicalSource ?ls . " +
-      "?ls rml:source ?src . " +
-      "?ls nosql:store ?type . " +
-      listOfPredicatesForQuery +
-      "}"
-
-    logger.info("...for this, the following query will be executed: " + queryString + " on " + mappingsFile)
-    val query = QueryFactory.create(queryString)
-    val model = RDFDataMgr.loadModel(mappingsFile)
-    val qe = QueryExecutionFactory.create(query, model)
-    val results = qe.execSelect()
-
-    while (results.hasNext) { // NOTE: only one result expected (for the moment)
-      val soln = results.nextSolution()
-      val src = soln.get("src").toString
-      val srcType = soln.get("type").toString
-
-      logger.info(">>> Relevant source detected [" + src + "] of type [" + srcType + "]") //NOTE: considering only first one src
-
-      val predicate_attribute: mutable.HashMap[String, String] = mutable.HashMap()
-      val predicate_transformations: mutable.HashMap[String, (String, Boolean)] = mutable.HashMap()
-
-      // We will look for predicate transformations (subject transformations later on)
-
-      listOfPredicates.foreach(p => {
-        val getAttributeOfPredicate = "PREFIX rml: <http://semweb.mmlab.be/ns/rml#> " +
-          "PREFIX rr: <http://www.w3.org/ns/r2rml#>" +
-          "PREFIX foaf: <http://xmlns.com/foaf/spec/>" +
-          "SELECT ?om ?r ?id WHERE {" +
-          "?mp rml:logicalSource ?ls . " +
-          "?ls rml:source \"" + src + "\" . " +
-          "?mp rr:subjectMap ?sm . " +
-          "?sm rr:template ?id . " +
-          "?mp rr:predicateObjectMap ?pom . " +
-          "?pom rr:predicate  " + p + " . " +
-          "?pom rr:objectMap ?om . " +
-          "OPTIONAL {?om rml:reference ?r} . " +
-          "}"
-
-        val query1 = QueryFactory.create(getAttributeOfPredicate)
-        val qe1 = QueryExecutionFactory.create(query1, model)
-        val results1 = qe1.execSelect()
-
-        while (results1.hasNext) {
-          val soln1 = results1.nextSolution()
-          val om = soln1.getResource("om")
-
-          var fn = ""
-          var attr = ""
-          var trans: ListBuffer[String] = ListBuffer()
-
-          if (om.getURI != null) { // the case of FunctionMap
-
-            // Get function
-            val queryString = "PREFIX rml: <http://semweb.mmlab.be/ns/rml#> " +
-              "PREFIX rr: <http://www.w3.org/ns/r2rml#>" +
-              "PREFIX foaf: <http://xmlns.com/foaf/spec/>" +
-              "PREFIX edm: <http://www.europeana.eu/schemas/edm/>" +
-              "PREFIX fnml: <http://semweb.mmlab.be/ns/fnml#>" +
-              "PREFIX fno: <http://w3id.org/function/ontology#>" +
-              "PREFIX grel: <http://users.ugent.be/~bjdmeest/function/grel.ttl#>" +
-              "SELECT ?fn ?ref WHERE {" +
-              "<" + om.getURI + "> fnml:functionValue ?fv . " +
-              "?fv rml:logicalSource \"" + src + "\" . " +
-              "?fv rr:predicateObjectMap ?pom . " +
-              "?pom rr:predicate  fno:executes . " +
-              "?pom rr:objectMap ?om . " +
-              "?om rr:constant ?fn . " +
-              "?fv rr:predicateObjectMap ?pom1 . " + // we don't use multiple ?pom's coz we don't know how
-              "?pom1 rr:predicate  ?param . " + // many params we have, eg. toUpperCase only 1 param.
-              "?pom1 rr:objectMap ?om1 . " + // so, 1st ref is the attribute, rest are fnt params
-              "?om1 rr:reference ?ref . " +
-              "} ORDER BY ?param" // valueParam1 is the attribute, the following ones are function parameters
-
-            val query2 = QueryFactory.create(queryString)
-            val qe2 = QueryExecutionFactory.create(query2, model)
-            val results2 = qe2.execSelect()
-            while (results2.hasNext) {
-              val soln2 = results2.nextSolution()
-
-              fn = soln2.get("fn").toString
-              val ref = soln2.get("ref").toString
-              if (attr == "") attr = ref // Used also for pred_attr.put()
-
-              trans += fn
-              trans += ref
-            }
-            trans = trans.distinct // to omit duplicates, in this case the function URI e.g. _:greaterThan
-
-            logger.info(s"Transformations for predicate $p (attr: $attr): $trans")
-            predicate_transformations.put(p, (trans.mkString(" "), false))
-
-          } else {
-            try {
-              attr = soln1.get("r").toString
-            } catch {
-              case ae: NullPointerException => val logger = println("ERROR: Relevant source detected but cannot " +
-                "be read due to mappings issues. For example, are you using `rr:parentTriplesMap` instead of `rml:reference`?")
-                System.exit(1)
-            }
-          }
-
-          predicate_attribute.put(p, attr)
-        }
-      })
-
-      // We will look for subject transformations
-      val getAttributeOfPredicate = "PREFIX rml: <http://semweb.mmlab.be/ns/rml#> " +
-        "PREFIX rr: <http://www.w3.org/ns/r2rml#>" +
-        "PREFIX foaf: <http://xmlns.com/foaf/spec/>" +
-        "SELECT ?fn ?id WHERE {" +
-        "?mp rml:logicalSource ?ls . " +
-        "?ls rml:source \"" + src + "\" . " +
-        "?mp rr:subjectMap ?sm . " +
-        "?sm rr:objectMap ?fn ." +
-        "}"
-
-      val query1 = QueryFactory.create(getAttributeOfPredicate)
-      val qe1 = QueryExecutionFactory.create(query1, model)
-      val results1 = qe1.execSelect()
-
-      while (results1.hasNext) {
-        val soln1 = results1.nextSolution()
-        val fnMap = soln1.getResource("fn")
-
-        var fn = ""
-        var attr = ""
-        var trans: ListBuffer[String] = ListBuffer()
-
-        if (fnMap != null) { // the case of FunctionMap
-          // Get function
-          val queryString = "PREFIX rml: <http://semweb.mmlab.be/ns/rml#> " +
-            "PREFIX rr: <http://www.w3.org/ns/r2rml#>" +
-            "PREFIX foaf: <http://xmlns.com/foaf/spec/>" +
-            "PREFIX edm: <http://www.europeana.eu/schemas/edm/>" +
-            "PREFIX fnml: <http://semweb.mmlab.be/ns/fnml#>" +
-            "PREFIX fno: <http://w3id.org/function/ontology#>" +
-            "PREFIX grel: <http://users.ugent.be/~bjdmeest/function/grel.ttl#>" +
-            "SELECT ?fn ?ref WHERE {" +
-            "<" + fnMap.getURI + "> fnml:functionValue ?fv . " +
-            "?fv rml:logicalSource \"" + src + "\" . " +
-            "?fv rr:predicateObjectMap ?pom . " +
-            "?pom rr:predicate  fno:executes . " +
-            "?pom rr:objectMap ?om . " +
-            "?om rr:constant ?fn . " +
-            "?fv rr:predicateObjectMap ?pom1 . " + // we don't use multiple ?pom's coz we don't know how
-            "?pom1 rr:predicate  ?param . " + // many params we have, eg. toUpperCase only 1 param.
-            "?pom1 rr:objectMap ?om1 . " + // so, 1st ref is the attribute, rest are fnt params
-            "?om1 rr:reference ?ref . " +
-            "} ORDER BY ?param" // valueParam1 is the attribute, the following ones are function parameters
-
-          // val id = soln1.get("id").toString.stripSuffix("}").split("\\{")(1) // get 'id' from 'url{id}'
-
-          val query2 = QueryFactory.create(queryString)
-          val qe2 = QueryExecutionFactory.create(query2, model)
-          val results2 = qe2.execSelect()
-          while (results2.hasNext) {
-            val soln2 = results2.nextSolution()
-
-            fn = soln2.get("fn").toString
-            val ref = soln2.get("ref").toString
-            if (attr == "") attr = ref // Used also for pred_attr.put()
-
-            trans += fn
-            trans += ref
-          }
-          trans = trans.distinct // to omit duplicates, in this case the function URI e.g. _:greaterThan
-
-          logger.info(s"Transformations for subject/ID ($attr): $trans")
-          predicate_transformations.put("ID", (trans.mkString(" "), true))
-        }
-      }
-
-      returnedSources.add((predicate_attribute, src, srcType, predicate_transformations))
+    val classPatterns = types.map { case (_, cls) => s"?mp rr:subjectMap ?sm . ?sm rr:class $cls ." }
+    val predicatePatterns = predicates.zipWithIndex.map { case (predicate, i) =>
+      s"?mp rr:predicateObjectMap ?pom$i . ?pom$i rr:predicate $predicate . ?pom$i rr:objectMap ?om$i ."
     }
 
-    qe.close() // Important: free up resources used running the query
+    select(
+      s"""SELECT DISTINCT ?src ?type WHERE {
+         |  ?mp rml:logicalSource ?ls .
+         |  ?ls rml:source ?src .
+         |  ?ls nosql:store ?type .
+         |  ${(classPatterns ++ predicatePatterns).mkString("\n  ")}
+         |}""".stripMargin
+    ).map(solution => {
+      val path = solution.get("src").toString
+      val sourceType = splitIri(solution.get("type").toString)._2
+      logger.info(s"Relevant source detected [$path] of type [$sourceType]")
 
-    returnedSources
+      val config = configBySource.getOrElse(path,
+        throw new SquerallException(s"The mappings use the source '$path', which is missing in $configFile"))
+      val mapped = predicates.map(predicate => mappingOf(path, predicate))
+
+      DataSource(path, sourceType, idAttributeOf(path), mapped.map(_._1), mapped.flatMap(_._2) ++ subjectFunctions(path),
+        config.options, config.entity)
+    })
   }
+
+  /** Attribute that a predicate is mapped to, and the function transforming it if there is any */
+  private def mappingOf(source: String, predicate: String): ((String, String), Option[MappedFunction]) = {
+    val solutions = select(
+      s"""SELECT ?om ?r WHERE {
+         |  ?mp rml:logicalSource ?ls .
+         |  ?ls rml:source "$source" .
+         |  ?mp rr:subjectMap ?sm .
+         |  ?sm rr:template ?id .
+         |  ?mp rr:predicateObjectMap ?pom .
+         |  ?pom rr:predicate $predicate .
+         |  ?pom rr:objectMap ?om .
+         |  OPTIONAL { ?om rml:reference ?r }
+         |}""".stripMargin)
+
+    val solution = solutions.lastOption.getOrElse(
+      throw new SquerallException(s"The mappings of '$source' have no rr:template in their rr:subjectMap"))
+    val objectMap = solution.getResource("om")
+
+    if (objectMap.isURIResource) { // the case of FunctionMap
+      val function = functionCall(objectMap.getURI, source)
+      val attribute = function.fold("")(_.attribute)
+      (predicate -> attribute, function.map(f => MappedFunction(Some(predicate), f.transformation)))
+    } else {
+      val attribute = Option(solution.get("r")).getOrElse(throw new SquerallException(
+        s"Relevant source '$source' detected but $predicate cannot be read due to mappings issues. " +
+          "For example, are you using `rr:parentTriplesMap` instead of `rml:reference`?"))
+      (predicate -> attribute.toString, None)
+    }
+  }
+
+  private def subjectFunctions(source: String): Seq[MappedFunction] =
+    select(
+      s"""SELECT ?fn WHERE {
+         |  ?mp rml:logicalSource ?ls .
+         |  ?ls rml:source "$source" .
+         |  ?mp rr:subjectMap ?sm .
+         |  ?sm rr:objectMap ?fn .
+         |}""".stripMargin
+    ).flatMap(solution => functionCall(solution.getResource("fn").getURI, source))
+      .map(function => MappedFunction(None, function.transformation))
+
+  private def functionCall(functionMap: String, source: String): Option[FunctionCall] = {
+    // The number of parameters is unknown, so get one per solution. valueParam1 is the attribute, the following
+    // ones are the parameters of the function
+    val solutions = select(
+      s"""SELECT ?fn ?ref WHERE {
+         |  <$functionMap> fnml:functionValue ?fv .
+         |  ?fv rml:logicalSource "$source" .
+         |  ?fv rr:predicateObjectMap ?pom .
+         |  ?pom rr:predicate fno:executes .
+         |  ?pom rr:objectMap ?om .
+         |  ?om rr:constant ?fn .
+         |  ?fv rr:predicateObjectMap ?pom1 .
+         |  ?pom1 rr:predicate ?param .
+         |  ?pom1 rr:objectMap ?om1 .
+         |  ?om1 rr:reference ?ref .
+         |} ORDER BY ?param""".stripMargin)
+
+    solutions.map(_.get("ref").toString) match {
+      case attribute +: parameters =>
+        Some(FunctionCall(attribute, Transformation.fromFunction(solutions.head.get("fn").toString, parameters)))
+      case _ => None
+    }
+  }
+
+  /** E.g. http://example.com/{nr} -> nr */
+  private def idAttributeOf(source: String): String =
+    select(
+      s"""SELECT ?t WHERE {
+         |  ?mp rml:logicalSource ?ls .
+         |  ?ls rml:source "$source" .
+         |  ?mp rr:subjectMap ?sm .
+         |  ?sm rr:template ?t .
+         |}""".stripMargin
+    ).lastOption.fold("")(_.get("t").toString.split("/").last.replace("{", "").replace("}", ""))
+
+  private def select(query: String): Seq[QuerySolution] = {
+    val execution = QueryExecutionFactory.create(QueryFactory.create(Prefixes + query), mappings)
+    try execution.execSelect().asScala.toList finally execution.close()
+  }
+}
+
+object Mapper {
+
+  private case class SourceConfig(source: String, options: Map[String, String], entity: String)
+
+  private implicit val sourceConfigReads: Reads[SourceConfig] = Json.reads[SourceConfig]
+
+  private case class FunctionCall(attribute: String, transformation: String)
+
+  private val Prefixes =
+    """PREFIX rml: <http://semweb.mmlab.be/ns/rml#>
+      |PREFIX rr: <http://www.w3.org/ns/r2rml#>
+      |PREFIX nosql: <http://purl.org/db/nosql#>
+      |PREFIX fnml: <http://semweb.mmlab.be/ns/fnml#>
+      |PREFIX fno: <http://w3id.org/function/ontology#>
+      |""".stripMargin
 }
