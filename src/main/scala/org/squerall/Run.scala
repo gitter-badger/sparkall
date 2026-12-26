@@ -31,7 +31,16 @@ class Run[A](executor: QueryExecutor[A]) {
     var transformationsInLine = ""
 
     if (query.contains("TRANSFORM")) {
-      transformationsInLine = query.substring(query.indexOf("TRANSFORM") + 9, query.lastIndexOf(")")) // E.g. ?k?a.toInt && ?a?l.r.toInt.scl(_+61)
+      // Stop at the parenthesis closing TRANSFORM, others may follow, e.g. ORDER BY DESC(?x)
+      val start = query.indexOf("TRANSFORM") + 9
+      var depth = 0
+      val end = query.indexWhere(c => {
+        if (c == '(') depth += 1 else if (c == ')') depth -= 1
+        c == ')' && depth == 0
+      }, start)
+      if (end == -1) throw new IllegalArgumentException("TRANSFORM clause has unbalanced parentheses")
+
+      transformationsInLine = query.substring(start, end) // E.g. ?k?a.toInt && ?a?l.r.toInt.scl(_+61)
       query = query.replace("TRANSFORM" + transformationsInLine + ")", "") // TRANSFORM is not defined in Jena, so remove
       transformExist = true
     }
@@ -83,6 +92,8 @@ class Run[A](executor: QueryExecutor[A]) {
     val joinedFromFlag = pln._3
     val joinPairs = pln._4
 
+    checkStarsConnected(stars._1.keySet.toSet, joinPairs.keySet)
+
     // 4. Check mapping file
     logger.info("---> MAPPING CONSULTATION")
 
@@ -122,22 +133,22 @@ class Run[A](executor: QueryExecutor[A]) {
           val fncName = fncParamBits(0)
           var fncParam = ""
 
-          if (fncParamBits.size > 2) { // E.g., skip 2 producerID
-            fncParam = fncParamBits(1)
+          if (fncParamBits.size > 2) { // E.g., skip producerID 2
+            fncParam = fncParamBits.drop(2).mkString(",")
           } // otherwise, it's 1 parameter, e.g., toInt producerID
 
           val IDorNot = t._2._2
-          var lOrR = ""
-          lOrR = if (IDorNot) "l" else "r"
+          // The left join operand is a predicate, the right one is an ID (see QueryAnalyser.getTransformations)
+          val lOrR = if (IDorNot) "r" else "l"
 
           // Construct the in-line transformation declarations (like 'SPARQL' transformations)
           joinPairs.keys.foreach(
-            x => if (Helpers.omitQuestionMark(star) == x._1 && joinPairs(x) == t._1) { // Case of predicate transformations
+            x => if (!IDorNot && Helpers.omitQuestionMark(star) == x._1 && joinPairs(x) == t._1) { // Case of predicate transformations
               if (transformationsInLine != "") transformationsInLine += " && "
               transformationsInLine += s"?${x._1}?${x._2}.$lOrR.${Helpers.getFunctionFromURI(fncName)}"
               if (fncParam != "")
                 transformationsInLine += s"($fncParam)"
-            } else if (Helpers.omitQuestionMark(star) == x._2) { // Case of ID transformations
+            } else if (IDorNot && Helpers.omitQuestionMark(star) == x._2) { // Case of ID transformations
               if (transformationsInLine != "") transformationsInLine += " && "
               transformationsInLine += s"?${x._1}?${x._2}.$lOrR.${Helpers.getFunctionFromURI(fncName)}"
               if (fncParam != "")
@@ -158,7 +169,7 @@ class Run[A](executor: QueryExecutor[A]) {
       // Transformations
       var leftJoinTransformations: (String, Array[String]) = null
       var rightJoinTransformations: Array[String] = null
-      if (transformExist) {
+      if (transformExist && transformationsInLine.trim.nonEmpty) {
         val (transmap_left, transmap_right) = qa.getTransformations(transformationsInLine)
 
         val str = omitQuestionMark(star)
@@ -198,7 +209,9 @@ class Run[A](executor: QueryExecutor[A]) {
 
         //ds.printSchema() // SEE WHAT TO DO HERE TO SHOW BACK THE SCHEMA - MOVE IN SPARKEXECUTOR
 
-        parsetIDs += (star -> parsetID)
+        if (parsetID != "")
+          parsetIDs += (star -> parsetID)
+
         star_df += (star -> ds) // DataFrame representing a star
 
         starNbrFilters += star -> numberOfFiltersOfThisStar
@@ -280,10 +293,10 @@ class Run[A](executor: QueryExecutor[A]) {
 
     logger.info(s"--> SELECTED column names: $columnNames") // TODO: check the order of PROJECT and ORDER-BY
 
+    var orderByList: Set[(String, String)] = Set()
+
     if (orderBys != null) {
       logger.info(s"orderBys: $orderBys")
-
-      var orderByList: Set[(String, String)] = Set()
 
       orderBys.foreach(o => {
         val orderDirection = o._1
@@ -295,18 +308,18 @@ class Run[A](executor: QueryExecutor[A]) {
       })
 
 
-      logger.info(s"ORDER BY list: $orderByList (-1 ASC, -2 DESC)") // TODO: (-1 ASC, -2 DESC) confirm with multiple order-by's
-
-      orderByList.foreach(o => {
-        val variable = o._1
-        val direction = o._2
-        finalDataSet = executor.orderBy(finalDataSet, direction, variable)
-      })
-
+      logger.info(s"ORDER BY list: $orderByList (1 ASC, -1 DESC, -2 default i.e. ASC)")
     }
 
+    def sort(): Unit = orderByList.foreach(o => finalDataSet = executor.orderBy(finalDataSet, o._2, o._1))
+
+    // DISTINCT does not preserve order, so sort after it whenever the sorting columns are still there
+    val sortLast = distinct && orderByList.forall(o => columnNames.contains(o._1))
+
     logger.info("|__ Has distinct? " + distinct)
+    if (!sortLast) sort()
     finalDataSet = executor.project(finalDataSet, columnNames, distinct)
+    if (sortLast) sort()
 
     if (limit > 0)
       finalDataSet = executor.limit(finalDataSet, limit)
@@ -321,5 +334,21 @@ class Run[A](executor: QueryExecutor[A]) {
     val timeTaken = stopwatch.getTime
 
     println(s"Time taken solely by the actual query execution: $timeTaken")
+  }
+
+  /* Joins can only be computed if every star is reachable from the others. Fail early otherwise */
+  private def checkStarsConnected(stars: Set[String], joinPairs: Iterable[(String, String)]): Unit = {
+    val names = stars.map(omitQuestionMark)
+    var reached = names.take(1)
+    var previousSize = 0
+    while (reached.size != previousSize) {
+      previousSize = reached.size
+      reached ++= joinPairs.filter(j => reached.contains(j._1) || reached.contains(j._2)).flatMap(j => Seq(j._1, j._2))
+    }
+
+    val unreached = names -- reached
+    if (unreached.nonEmpty)
+      throw new UnsupportedOperationException("Query not supported: no join connects " +
+        s"${unreached.map("?" + _).mkString(", ")} to ${reached.map("?" + _).mkString(", ")}")
   }
 }

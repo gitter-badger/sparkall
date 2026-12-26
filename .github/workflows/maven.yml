@@ -23,7 +23,7 @@ jobs:
     - name: Build Data Loader
       run: cd evaluation/SQLtoNOSQL && mvn -B package --file pom.xml
     - name: Set up a cache for Maven
-      uses: actions/cache@v2
+      uses: actions/cache@v4
       with:
         path: ~/.m2
         key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}

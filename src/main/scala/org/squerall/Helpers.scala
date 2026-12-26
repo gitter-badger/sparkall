@@ -147,6 +147,26 @@ object Helpers {
     //mongodb://172.18.160.16,172.18.160.17,172.18.160.18/db.offer?replicaSet=mongo-rs
   }
 
+  /* Extracts the parameter(s) of a transformation, e.g. scl(+61) -> +61 */
+  def getTransformationParam(transformation: String, name: String): String =
+    transformation.trim.stripPrefix(name).trim.stripPrefix("(").stripSuffix(")").replace("\"", "").trim
+
+  /* Extracts the two parameters of a transformation, e.g. substit(a,b) -> (a, b) */
+  def getTransformationParams(transformation: String, name: String): (String, String) = {
+    val params = getTransformationParam(transformation, name).split(",", 2).map(_.trim)
+    if (params.length != 2)
+      throw new IllegalArgumentException(s"Transformation '$transformation' needs two parameters, e.g. $name(old,new)")
+    (params(0), params(1))
+  }
+
+  /* Extracts the operator and operand of a scale transformation, e.g. scl(+61) -> (+, 61) */
+  def getScaleParams(transformation: String): (Char, Int) = {
+    val param = getTransformationParam(transformation, "scl").stripPrefix("_")
+    if (!param.matches("[+\\-*]\\s*\\d+"))
+      throw new IllegalArgumentException(s"Transformation '$transformation' needs an operator (+, - or *) and an integer, e.g. scl(+123)")
+    (param.charAt(0), param.substring(1).trim.toInt)
+  }
+
   def getFunctionFromURI(URI: String): String = {
     val functionName = URI match {
       case "http://users.ugent.be/~bjdmeest/function/grel.ttl#scale" => "scl"
