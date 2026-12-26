@@ -42,7 +42,7 @@ case class Loader(configFile: String) {
 
     offersDF.show()
 
-    offersDF.write.format("com.mongodb.spark.sql").option("uri", "mongodb://" + url + "/" + database + "." + collection).mode("overwrite").save()
+    offersDF.write.format("mongodb").option("connection.uri", "mongodb://" + url + "/" + database + "." + collection).option("database", database).option("collection", collection).mode("overwrite").save()
 
 
     spark.stop()
