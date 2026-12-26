@@ -12,8 +12,10 @@ class PrestoExecutor(prestoUri: String) extends QueryExecutor[DataQueryFrame] wi
       selects = star.sources.map(query => SubSelect(star.star, tableOf(query.source), query.columns)),
       transformations = star.transformations.map(t => t.column -> t.transformations).toMap,
       filters = star.filters.map(filter =>
-        if (filter.isRegex) s"${filter.column} like '${filter.likePattern}'"
-        else s"${filter.column}${filter.operator}${filter.value}"))
+        s"${filter.column}${if (filter.isRegex) " like " else filter.operator}${quoted(filter.value)}"))
+
+  /** Presto quotes strings with ' instead of " */
+  private def quoted(constant: String): String = constant.replace("'", "''").replace("\"", "'")
 
   private def tableOf(source: DataSource): String = {
     import source.options

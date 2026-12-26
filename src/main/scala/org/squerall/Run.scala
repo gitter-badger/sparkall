@@ -16,6 +16,7 @@ class Run[A](executor: QueryExecutor[A]) extends Logging {
     val query = new QueryAnalyser(sparql)
     val planner = new Planner(query)
     planner.checkStarsConnected()
+    planner.checkTransformations(transformations)
 
     logger.info("MAPPING CONSULTATION")
     val mapper = new Mapper(mappingsFile, configFile)

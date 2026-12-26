@@ -16,10 +16,6 @@ class Planner(query: QueryAnalyser) extends Logging {
     for ((star, pairs) <- query.stars.toSeq; (predicate, obj) <- pairs if query.stars.contains(obj))
       yield Join(star, obj, predicate, predicateColumn(star, predicate, prefixes))
 
-  /** (left star, right star) -> predicate joining them */
-  private val joinPredicates: Map[(String, String), String] =
-    joins.map(join => (omitQuestionMark(join.left), omitQuestionMark(join.right)) -> join.predicate).toMap
-
   private val neededPredicates: Set[String] = {
     val occurrences = query.objects.values.groupBy(identity).mapValues(_.size)
     val aggregatedColumns = query.groupBy.toSeq.flatMap(_.aggregates).map(_.column).toSet
@@ -70,7 +66,7 @@ class Planner(query: QueryAnalyser) extends Logging {
     StarQuery(
       star,
       sources.map(source => SourceQuery(source, columnsOf(star, source))),
-      transformationsOf(star, queryTransformations ++ sources.flatMap(mappedTransformations(star, _))),
+      transformationsOf(star, sources, queryTransformations),
       filtersOf(star))
   }
 
@@ -94,28 +90,41 @@ class Planner(query: QueryAnalyser) extends Logging {
       predicate <- query.objects.collectFirst { case ((`star`, predicate), filter.variable) => predicate }
     } yield ColumnFilter(predicateColumn(star, predicate, prefixes), filter.operator, filter.value)
 
-  /** Functions of the mappings, for each join they have an effect on */
-  private def mappedTransformations(star: String, source: DataSource): Seq[JoinTransformation] = {
-    val name = omitQuestionMark(star)
-    for {
-      function <- source.functions
-      ((left, right), joinPredicate) <- joinPredicates.toSeq
-      // The left join operand is a predicate, the right one is an ID
-      if function.predicate.fold(right == name)(predicate => left == name && joinPredicate == predicate)
-    } yield JoinTransformation(left, right, onLeft = function.predicate.isDefined, Seq(Transformation.parse(function.transformation)))
-  }
+  private def transformationsOf(star: String,
+                                sources: Seq[DataSource],
+                                queryTransformations: Seq[JoinTransformation]): Seq[ColumnTransformation] = {
+    val declared = queryTransformations.collect {
+      case t if t.onLeft && s"?${t.left}" == star => ColumnTransformation(joinOf(t).leftColumn, t.transformations)
+      case t if !t.onLeft && s"?${t.right}" == star => ColumnTransformation(idColumn(star), t.transformations)
+    }
 
-  private def transformationsOf(star: String, transformations: Seq[JoinTransformation]): Seq[ColumnTransformation] = {
-    val name = omitQuestionMark(star)
-
-    val onPredicate = transformations.filter(t => t.onLeft && t.left == name).lastOption.map(t => {
-      val predicate = joinPredicates.getOrElse((t.left, t.right),
-        throw new SquerallException(s"Cannot transform the join of ?${t.left} with ?${t.right}, the query has none"))
-      ColumnTransformation(predicateColumn(star, predicate, prefixes), t.transformations)
+    // Only functions having an effect on a join
+    val mapped = sources.flatMap(_.functions).flatMap(function => {
+      val columns = function.predicate match {
+        case Some(predicate) => joins.filter(join => join.left == star && join.predicate == predicate).map(_.leftColumn)
+        case None => joins.filter(_.right == star).map(_.rightColumn)
+      }
+      columns.distinct.map(ColumnTransformation(_, Seq(Transformation.parse(function.transformation))))
     })
-    val onId = transformations.filter(t => !t.onLeft && t.right == name).lastOption
-      .map(t => ColumnTransformation(idColumn(star), t.transformations))
 
-    onPredicate.toSeq ++ onId
+    val all = declared ++ mapped
+    all.map(_.column).distinct.map(column => all.filter(_.column == column).last)
   }
+
+  /** Ignoring a transformation would change the results, so make sure that each one has an effect */
+  def checkTransformations(transformations: Seq[JoinTransformation]): Unit = {
+    transformations.foreach(joinOf)
+    transformations.groupBy(t => if (t.onLeft) joinOf(t).leftColumn else joinOf(t).rightColumn).values.foreach(same =>
+      if (same.size > 1)
+        throw new SquerallException(s"Several transformations of the same values: ${same.mkString(", ")}. Chain them instead"))
+  }
+
+  private def joinOf(t: JoinTransformation): Join =
+    joins.filter(join => join.left == s"?${t.left}" && join.right == s"?${t.right}") match {
+      case Seq(join) => join
+      case Seq() => throw new SquerallException(s"Cannot transform the join of ?${t.left} with ?${t.right}, the query has none")
+      case several if !t.onLeft => several.head // They all use the same ID
+      case _ => throw new SquerallException(
+        s"Cannot transform the join of ?${t.left} with ?${t.right}, as several predicates join them")
+    }
 }

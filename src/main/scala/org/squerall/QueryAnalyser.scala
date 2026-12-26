@@ -1,9 +1,8 @@
 package org.squerall
 
-import org.apache.jena.graph.{Node, Triple}
+import org.apache.jena.graph.Node
 import org.apache.jena.query.{Query, QueryFactory}
-import org.apache.jena.shared.PrefixMapping
-import org.apache.jena.sparql.syntax._
+import org.apache.jena.shared.{JenaException, PrefixMapping}
 import org.apache.jena.sparql.util.FmtUtils
 import org.apache.jena.vocabulary.RDF
 import org.squerall.Naming._
@@ -16,7 +15,13 @@ class QueryAnalyser(queryText: String) extends Logging {
 
   private val NoPrefixes = PrefixMapping.Factory.create()
 
-  private val query: Query = QueryFactory.create(queryText)
+  private val query: Query =
+    try QueryFactory.create(queryText)
+    catch {
+      case e: JenaException => throw new SquerallException(s"Invalid query: ${e.getMessage.trim}")
+    }
+
+  private val pattern: SupportedFragment.Pattern = SupportedFragment.check(query)
 
   /** Namespace -> prefix */
   val prefixes: Map[String, String] =
@@ -27,10 +32,10 @@ class QueryAnalyser(queryText: String) extends Logging {
 
   val isDistinct: Boolean = query.isDistinct
 
-  val limit: Option[Int] = if (query.hasLimit) Some(query.getLimit.toInt).filter(_ > 0) else None
+  val limit: Option[Int] = if (query.hasLimit) Some(query.getLimit.toInt) else None
 
   private val triples: Seq[(String, String, String)] =
-    topLevelTriples.map(t => (show(t.getSubject), showPredicate(t.getPredicate), show(t.getObject)))
+    pattern.triples.map(t => (show(t.getSubject), showPredicate(t.getPredicate), show(t.getObject)))
 
   /** Star-shaped graph patterns: subject -> (predicate, object) pairs */
   val stars: collection.Map[String, collection.Set[(String, String)]] = {
@@ -39,22 +44,11 @@ class QueryAnalyser(queryText: String) extends Logging {
     bySubject
   }
 
-  /** (star, predicate) -> object. TODO: assuming no (star, predicate) with two variables */
+  /** (star, predicate) -> object */
   val objects: collection.Map[(String, String), String] =
     mutable.HashMap(triples.map { case (s, p, o) => (s, p) -> o }: _*)
 
-  val filters: Seq[Filter] = {
-    val found = Seq.newBuilder[Filter]
-    ElementWalker.walk(query.getQueryPattern, new ElementVisitorBase {
-      override def visit(element: ElementFilter): Unit =
-        // Printed as e.g. (> ?price 10). 3 not to split a string value having white spaces
-        element.getExpr.toString.replace("(", "").replace(")", "").split(" ", 3) match {
-          case Array(operator, variable, value) => found += Filter(variable, operator, value)
-          case _ => throw new SquerallException(s"Filter not supported: ${element.getExpr}")
-        }
-    })
-    found.result()
-  }
+  val filters: Seq[Filter] = pattern.filters
 
   /** Object variable -> its column */
   private val columnsByVariable: Map[String, () => String] =
@@ -84,23 +78,6 @@ class QueryAnalyser(queryText: String) extends Logging {
   logger.info(s"Projected variables: ${projectedVariables.mkString(", ")}")
   logger.info(s"Stars: $stars")
   logger.info(s"Filters: $filters")
-
-  // TODO: Support OPTIONAL
-  private def topLevelTriples: Seq[Triple] = {
-    val elements = query.getQueryPattern match {
-      case group: ElementGroup => group.getElements.asScala
-      case element => Seq(element)
-    }
-    elements.flatMap {
-      case block: ElementPathBlock => block.getPattern.asScala.map(path =>
-        if (path.isTriple) path.asTriple else throw new SquerallException(s"Property paths are not supported: $path"))
-      case block: ElementTriplesBlock => block.getPattern.asScala
-      case _: ElementFilter => Nil
-      case other =>
-        logger.warn(s"Ignoring a clause that is not supported: $other")
-        Nil
-    }
-  }
 
   /** Without prefixes, otherwise Jena abbreviates IRIs of well-known vocabularies, e.g. rdfs:label */
   private def show(node: Node): String = FmtUtils.stringForNode(node, NoPrefixes)
