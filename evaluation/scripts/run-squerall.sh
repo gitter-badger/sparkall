@@ -37,6 +37,7 @@ else
 fi
 
 : > "$RESULT_FILE"
+failures=0
 for query in "${files[@]}"; do
     echo "Executing Query: $query"
     echo "$query" >> "$RESULT_FILE"
@@ -44,5 +45,10 @@ for query in "${files[@]}"; do
     # Clear the cache, which needs a privileged container
     sync; { echo 3 > /proc/sys/vm/drop_caches; } 2> /dev/null
 
-    /usr/bin/time -f "time: %e (sec)" "${command[@]}" "$query" "$MAPPINGS_FILE" "$CONFIG_FILE" "$EXECUTOR_ADDRESS" "$REORDER_FLAG" "$ENGINE_FLAG" >> "$RESULT_FILE" 2>&1
+    /usr/bin/time -f "time: %e (sec)" "${command[@]}" "$query" "$MAPPINGS_FILE" "$CONFIG_FILE" "$EXECUTOR_ADDRESS" "$REORDER_FLAG" "$ENGINE_FLAG" >> "$RESULT_FILE" 2>&1 || {
+        echo "FAILED: $query, see $RESULT_FILE" >&2
+        failures=$((failures + 1))
+    }
 done
+
+[[ $failures -eq 0 ]]

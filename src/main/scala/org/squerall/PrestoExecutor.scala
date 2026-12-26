@@ -1,11 +1,14 @@
 package org.squerall
 
-import java.sql.{DriverManager, ResultSet}
+import java.sql.{Connection, DriverManager, SQLException}
+import scala.collection.mutable.ArrayBuffer
 
 /** @param prestoUri JDBC URL, e.g. jdbc:presto://localhost:8080 */
 class PrestoExecutor(prestoUri: String) extends QueryExecutor[DataQueryFrame] with Logging {
 
-  private val MaxShownRows = 20
+  private lazy val connection: Connection = failingClearly(DriverManager.getConnection(prestoUri, "presto_user", null))
+
+  override def prepare(): Unit = connection
 
   override def query(star: StarQuery): DataQueryFrame =
     DataQueryFrame(
@@ -50,24 +53,32 @@ class PrestoExecutor(prestoUri: String) extends QueryExecutor[DataQueryFrame] wi
 
   override def limit(data: DataQueryFrame, size: Int): DataQueryFrame = data.copy(limit = Some(size))
 
-  override def run(data: DataQueryFrame): Unit = {
+  override def run(data: DataQueryFrame): Results = {
     val sql = data.toSql
     logger.info(s"\nQuery:\n$sql")
 
-    val connection = DriverManager.getConnection(prestoUri, "presto_user", null)
-    try show(connection.createStatement.executeQuery(sql))
-    catch {
-      case e: Exception => e.printStackTrace()
+    try failingClearly {
+      val rows = connection.createStatement.executeQuery(sql)
+      val metadata = rows.getMetaData
+      val columns = 1 to metadata.getColumnCount
+
+      // Presto sends the results while computing them, so the query only ends with the last one
+      val first = ArrayBuffer.empty[Seq[Any]]
+      var size = 0L
+      while (rows.next()) {
+        if (size < Results.MaxShown) first += columns.map(rows.getString)
+        size += 1
+      }
+      new Results(columns.map(metadata.getColumnName), size, first)
     } finally connection.close()
   }
 
-  private def show(results: ResultSet): Unit = {
-    val metadata = results.getMetaData
-    val columns = 1 to metadata.getColumnCount
-
-    println(s"\nResults (showing first $MaxShownRows):")
-    println(columns.map(metadata.getColumnName).mkString("", " |", " |"))
-    Iterator.continually(results).takeWhile(_.next).take(MaxShownRows)
-      .foreach(row => logger.info(columns.map(row.getString).mkString("|", "|", "|")))
-  }
+  private def failingClearly[R](action: => R): R =
+    try action
+    catch {
+      case e: SQLException =>
+        // E.g. Error executing query (Failed to connect to localhost)
+        val cause = Option(e.getCause).flatMap(cause => Option(cause.getMessage)).filterNot(e.getMessage.contains(_))
+        throw new SquerallException(s"Presto failed: ${e.getMessage}${cause.fold("")(" (" + _ + ")")}", e)
+    }
 }
