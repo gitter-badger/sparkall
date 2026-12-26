@@ -134,6 +134,8 @@
               <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
               <mainClass>org.sqltonosql.Main</mainClass>
             </transformer>
+            <!-- merge the data sources that each library registers in Spark -->
+              <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
             </transformers>
             <filters>
                   <filter>

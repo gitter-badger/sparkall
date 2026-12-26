@@ -1,161 +1,136 @@
-FROM ubuntu:16.04
+# Reproduces the evaluation of Squerall, see evaluation/README.md
+# Build it from the root of the repository: docker build -t squerall .
 
-MAINTAINER Mohamed Nadjib Mami <mami@cs.uni-bonn.de>
+# ---- Squerall and the data loader, built from this repository ----
+FROM maven:3.9-eclipse-temurin-11 AS build-squerall
+WORKDIR /build
+COPY pom.xml .
+COPY src src
+RUN mvn -B -ntp package
 
-# Install necessary utility software
-RUN set -x && \
-    apt-get update --fix-missing && \
-    apt-get install -y --no-install-recommends curl vim openjdk-8-jdk-headless apt-transport-https openssh-server openssh-client wget maven git python telnet wget unzip time && \
-    # cleanup
-    apt-get clean
+FROM maven:3.9-eclipse-temurin-11 AS build-loader
+WORKDIR /build
+COPY evaluation/SQLtoNOSQL .
+RUN mvn -B -ntp package
 
-# Update environment
-ENV JAVA_HOME /usr/lib/jvm/java-8-openjdk-amd64/
-ENV HADOOP_VERSION 2.9.2
-ENV HADOOP_URL https://archive.apache.org/dist/hadoop/common/hadoop-${HADOOP_VERSION}/hadoop-${HADOOP_VERSION}.tar.gz
+# ---- Downloads, one stage each so that they run in parallel ----
+FROM ubuntu:20.04 AS downloader
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-# Configure SSH
-# COPY ssh_config /root/.ssh/config
-RUN ssh-keygen -t rsa -P '' -f ~/.ssh/id_rsa \
-    && cat ~/.ssh/id_rsa.pub >> ~/.ssh/authorized_keys \
-    && chmod 0600 ~/.ssh/authorized_keys
+FROM downloader AS hadoop
+ARG HADOOP_VERSION=2.9.2
+RUN mkdir /hadoop && \
+    curl -fsSL https://archive.apache.org/dist/hadoop/common/hadoop-${HADOOP_VERSION}/hadoop-${HADOOP_VERSION}.tar.gz | \
+    tar xz -C /hadoop --strip-components=1 --exclude='*/share/doc'
+
+FROM downloader AS hive
+ARG HIVE_VERSION=3.1.1
+ARG MYSQL_CONNECTOR_VERSION=8.0.13
+RUN mkdir /hive && \
+    curl -fsSL https://archive.apache.org/dist/hive/hive-${HIVE_VERSION}/apache-hive-${HIVE_VERSION}-bin.tar.gz | \
+    tar xz -C /hive --strip-components=1 && \
+    curl -fsSL -o /hive/lib/mysql-connector-java.jar \
+    https://repo1.maven.org/maven2/mysql/mysql-connector-java/${MYSQL_CONNECTOR_VERSION}/mysql-connector-java-${MYSQL_CONNECTOR_VERSION}.jar
+
+FROM downloader AS presto
+ARG PRESTO_VERSION=304
+RUN mkdir /presto && \
+    curl -fsSL https://repo1.maven.org/maven2/io/prestosql/presto-server/${PRESTO_VERSION}/presto-server-${PRESTO_VERSION}.tar.gz | \
+    tar xz -C /presto --strip-components=1 && \
+    curl -fsSL -o /presto/presto \
+    https://repo1.maven.org/maven2/io/prestosql/presto-cli/${PRESTO_VERSION}/presto-cli-${PRESTO_VERSION}-executable.jar && \
+    chmod +x /presto/presto
+
+FROM downloader AS spark
+# Has to match spark.version in pom.xml
+ARG SPARK_VERSION=3.5.10
+RUN mkdir /spark && \
+    curl -fsSL https://archive.apache.org/dist/spark/spark-${SPARK_VERSION}/spark-${SPARK_VERSION}-bin-hadoop3.tgz | \
+    tar xz -C /spark --strip-components=1
+
+# BSBM data. Only 03Producer, 04Product, 08Offer, 09Person and 10Review are used
+FROM maven:3.9-eclipse-temurin-11 AS bsbm
+RUN curl -fsSL -o /tmp/bsbm.zip https://sourceforge.net/projects/bsbmtools/files/latest/download && \
+    cd /tmp && jar xf bsbm.zip && \
+    cd bsbmtools-0.2 && \
+    bash ./generate -fc -pc 1000 -s sql -fn /data/input && \
+    cd /data/input && \
+    rm 01* 02* 05* 06* 07*
+
+# ---- The image itself ----
+FROM ubuntu:20.04
+
+LABEL org.opencontainers.image.authors="Mohamed Nadjib Mami"
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Java 11 runs everything but Hadoop, Hive and Presto, which need Java 8
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        ca-certificates curl gnupg less vim time procps \
+        openjdk-8-jdk-headless openjdk-11-jdk-headless \
+        openssh-server openssh-client python3 python-is-python3 && \
+    update-alternatives --set java /usr/lib/jvm/java-11-openjdk-amd64/bin/java && \
+    rm -rf /var/lib/apt/lists/*
+
+ENV JAVA_HOME=/usr/lib/jvm/java-11-openjdk-amd64
+
+# Install MongoDB, Cassandra and MySQL (user and password: root)
+RUN curl -fsSL https://pgp.mongodb.com/server-4.4.asc | gpg --dearmor -o /usr/share/keyrings/mongodb.gpg && \
+    echo "deb [arch=amd64 signed-by=/usr/share/keyrings/mongodb.gpg] https://repo.mongodb.org/apt/ubuntu focal/mongodb-org/4.4 multiverse" \
+        > /etc/apt/sources.list.d/mongodb.list && \
+    curl -fsSL https://downloads.apache.org/cassandra/KEYS | gpg --dearmor -o /usr/share/keyrings/cassandra.gpg && \
+    echo "deb [signed-by=/usr/share/keyrings/cassandra.gpg] https://debian.cassandra.apache.org 41x main" \
+        > /etc/apt/sources.list.d/cassandra.list && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends mongodb-org-server mongodb-org-shell cassandra mysql-server && \
+    rm -rf /var/lib/apt/lists/* && \
+    mkdir -p /data/db && \
+    service mysql start && \
+    mysql -u root -e "ALTER USER 'root'@'localhost' IDENTIFIED WITH mysql_native_password BY 'root'" && \
+    service mysql stop
+
+# Hadoop starts its daemons through SSH
+RUN ssh-keygen -t rsa -P '' -f ~/.ssh/id_rsa && \
+    cat ~/.ssh/id_rsa.pub >> ~/.ssh/authorized_keys && \
+    chmod 0600 ~/.ssh/authorized_keys && \
+    printf 'Host *\n  StrictHostKeyChecking no\n  LogLevel ERROR\n' > ~/.ssh/config
 
 # Install Hadoop
-ENV HADOOP_HOME /usr/local/hadoop
-ENV HADOOP_CONF_DIR $HADOOP_HOME/etc/hadoop
-ENV HDFS_PORT 9000
-
-RUN set -x && \
-    curl -fSL -o - "$HADOOP_URL" | tar xz -C /usr/local && \
-    mv /usr/local/hadoop-$HADOOP_VERSION /usr/local/hadoop
-
-# Configure Hadoop
-RUN sed -i 's@\${JAVA_HOME}@'"$JAVA_HOME"'@g' $HADOOP_CONF_DIR/hadoop-env.sh
-RUN sed -ri ':a;N;$!ba;s@(<configuration>).*(</configuration>)@\1<property><name>fs.default.name</name><value>hdfs://localhost:'"$HDFS_PORT"'</value></property>\2@g' $HADOOP_CONF_DIR/core-site.xml
-RUN sed -ri ':a;N;$!ba;s@(<configuration>).*(</configuration>)@\1<property><name>dfs.replication</name><value>1</value></property>\2@g' $HADOOP_CONF_DIR/hdfs-site.xml
+ENV HADOOP_HOME=/usr/local/hadoop
+ENV HADOOP_CONF_DIR=$HADOOP_HOME/etc/hadoop
+COPY --from=hadoop /hadoop $HADOOP_HOME
+RUN sed -i 's@^export JAVA_HOME=.*@export JAVA_HOME=/usr/lib/jvm/java-8-openjdk-amd64@' $HADOOP_CONF_DIR/hadoop-env.sh && \
+    echo '<configuration><property><name>fs.defaultFS</name><value>hdfs://localhost:9000</value></property></configuration>' \
+        > $HADOOP_CONF_DIR/core-site.xml && \
+    echo '<configuration><property><name>dfs.replication</name><value>1</value></property></configuration>' \
+        > $HADOOP_CONF_DIR/hdfs-site.xml
 
 # Install Hive
-ENV HIVE_VERSION 3.1.1
-#https://archive.apache.org/dist/hive/hive-3.1.1/apache-hive-3.1.1-bin.tar.gz
-ENV HIVE_URL https://archive.apache.org/dist/hive/hive-${HIVE_VERSION}/apache-hive-${HIVE_VERSION}-bin.tar.gz
-ENV HIVE_HOME /usr/local/hive
-
-RUN set -x && \
-    curl -fSL -o - "$HIVE_URL" | tar xz -C /usr/local && \
-    mv /usr/local/apache-hive-$HIVE_VERSION-bin /usr/local/hive
-
-
-
-RUN wget https://repo1.maven.org/maven2/mysql/mysql-connector-java/8.0.13/mysql-connector-java-8.0.13.jar && \
-    mv mysql-connector-java-8.0.13.jar /usr/local/hive/lib
-
+ENV HIVE_HOME=/usr/local/hive
+COPY --from=hive /hive $HIVE_HOME
 COPY evaluation/Hive_files/hive-site.xml $HIVE_HOME/conf/
 
 # Install Presto (Server and CLI)
-ENV PRESTO_VERSION 304
-ENV PRESTO_URL     https://repo1.maven.org/maven2/io/prestosql/presto-server/${PRESTO_VERSION}/presto-server-${PRESTO_VERSION}.tar.gz
-ENV PRESTO_CLI_URL https://repo1.maven.org/maven2/io/prestosql/presto-cli/${PRESTO_VERSION}/presto-cli-${PRESTO_VERSION}-executable.jar
-
-RUN set -x && \
-    curl -fSL -o - "$PRESTO_URL" | tar xz -C /usr/local && \
-    mv /usr/local/presto-server-${PRESTO_VERSION} /usr/local/presto
-
-RUN set -x && \
-    wget ${PRESTO_CLI_URL} && \
-    mv presto-cli-${PRESTO_VERSION}-executable.jar /usr/local/presto/presto && \
-    chmod +x /usr/local/presto/presto
-
-# Configure Presto
-ENV PRESTO_HOME /usr/local/presto
-
-RUN set -x && \
-    mkdir ${PRESTO_HOME}/etc && \
-    mkdir ${PRESTO_HOME}/etc/catalog && \
-    mkdir /var/lib/presto
-    # If you change the latter, also change it in node.properties config file
-
-COPY evaluation/Presto_files/config/* /usr/local/presto/etc/
-COPY evaluation/Presto_files/catalog/* /usr/local/presto/etc/catalog/
-
-# Install MongoDB
-RUN set -x && \
-    apt-key adv --keyserver hkp://keyserver.ubuntu.com:80 --recv 2930ADAE8CAF5059EE73BB4B58712A2291FA4AD5 && \
-    echo "deb [ arch=amd64,arm64 ] https://repo.mongodb.org/apt/ubuntu xenial/mongodb-org/3.6 multiverse" | tee /etc/apt/sources.list.d/mongodb-org-3.6.list && \
-    apt-get update && \
-    apt-get install -y mongodb && \
-    mkdir -p /data/db
-
-# Install Cassandra
-RUN set -x && \
-    echo "deb http://www.apache.org/dist/cassandra/debian 311x main" | tee -a /etc/apt/sources.list.d/cassandra.sources.list && \
-    curl https://downloads.apache.org/cassandra/KEYS | apt-key add - && \
-    apt-get update && \
-   # apt-key adv --keyserver pool.sks-keyservers.net --recv-key A278B781FE4B2BDA && \
-    apt-get -y install cassandra
-
-# Install MySQL
-RUN set -x && \
-    echo 'mysql-server mysql-server/root_password password root' | debconf-set-selections  && \
-    echo 'mysql-server mysql-server/root_password_again password root' | debconf-set-selections && \
-    apt-get update && \
-    apt-get install -y --no-install-recommends vim && \
-    apt-get -y install mysql-server
-    # to solve "Can't open and lock privilege tables: Table storage engine for 'user' doesn't have this option"
-    # sed -i -e "s/^bind-address\s*=\s*127.0.0.1/bind-address = 0.0.0.0/" /etc/mysql/my.cnf && \
-    # /etc/init.d/mysql start
+ENV PRESTO_HOME=/usr/local/presto
+COPY --from=presto /presto $PRESTO_HOME
+COPY evaluation/Presto_files/config/ $PRESTO_HOME/etc/
+COPY evaluation/Presto_files/catalog/ $PRESTO_HOME/etc/catalog/
+# If you change it, also change it in node.properties config file
+RUN mkdir -p /var/lib/presto
 
 # Install Spark
-ENV SPARK_VERSION 2.4.0
-RUN set -x  && \
-    curl -fSL -o - https://archive.apache.org/dist/spark/spark-${SPARK_VERSION}/spark-${SPARK_VERSION}-bin-hadoop2.7.tgz | tar xz -C /usr/local && \
-    mv /usr/local/spark-${SPARK_VERSION}-bin-hadoop2.7 /usr/local/spark
+COPY --from=spark /spark /usr/local/spark
 
-# Generate BSBM data
-RUN set -x && \
-    apt-get update --fix-missing && \
-    apt-get install -y unzip
+# Install Squerall, along with its input
+COPY --from=build-squerall /build/target/squerall-1.0.0.jar /usr/local/Squerall/
+COPY --from=build-loader /build/target/sqltonosql_2.12-1.0.0.jar /usr/local/Squerall/
+COPY --from=bsbm /data/input /root/data/input
+COPY evaluation/input_files /root/input
+COPY evaluation/scripts /root
 
-RUN set -x && \
-    wget -O bsbm.zip https://sourceforge.net/projects/bsbmtools/files/latest/download && \
-    unzip bsbm.zip && \
-    rm bsbm.zip && \
-    cd bsbmtools-0.2 && \
-    ./generate -fc -pc 1000 -s sql -fn /root/data/input && \
-    cd /root/data/input && \
-    ls && \
-    rm 01* 02* 05* 06* 07*
+RUN echo "bash /root/welcome.sh" >> /root/.profile
 
-# Due to a (yet) explaineable behavior from spark-submit assembly plugin,
-# jena-arq and presto-jdbc are not being picked up during the assembly of Squerall
-# So we will provide them temporarily during spark submit
-ENV JENA_VERSION 3.9.0
-
-
-#https://repo1.maven.org/maven2/org/apache/jena/jena-arq/3.9.0/jena-arq-3.9.0.jar
-RUN set -x && \
-    wget https://repo1.maven.org/maven2/org/apache/jena/jena-arq/${JENA_VERSION}/jena-arq-${JENA_VERSION}.jar && \
-    mv jena-arq-${JENA_VERSION}.jar /root
-
-RUN set -x && \
-    wget https://repo1.maven.org/maven2/io/prestosql/presto-jdbc/${PRESTO_VERSION}/presto-jdbc-${PRESTO_VERSION}.jar && \
-    mv presto-jdbc-${PRESTO_VERSION}.jar /root
-
-COPY evaluation/SQLtoNOSQL /root/SQLtoNOSQL
-COPY evaluation/input_files/* /root/input/
-COPY evaluation/input_files/queries/* /root/input/queries/
-
-# just to force rebuild
-RUN ls
-
-RUN set -x && \
-    # Install Squerall
-    cd /usr/local && \
-    git clone https://github.com/EIS-Bonn/Squerall.git && \
-    cd Squerall && \
-    mvn package
-
-COPY evaluation/scripts/* /root/
-
-RUN echo "\nbash /root/welcome.sh\n" >> /root/.profile
-
-CMD ["/bin/bash","--login"]
+WORKDIR /root
+CMD ["/bin/bash", "--login"]
