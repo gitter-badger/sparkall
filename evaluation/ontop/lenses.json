@@ -1,0 +1,169 @@
+{
+ "relations": [
+  {
+   "name": [
+    "\"lenses\"",
+    "\"product\""
+   ],
+   "type": "BasicLens",
+   "baseRelation": [
+    "\"cassandra\"",
+    "\"db\"",
+    "\"product\""
+   ],
+   "filterExpression": "",
+   "columns": {
+    "added": [],
+    "hidden": []
+   },
+   "uniqueConstraints": {
+    "added": [
+     {
+      "name": "product_key",
+      "determinants": [
+       "\"nr\""
+      ],
+      "isPrimaryKey": true
+     }
+    ]
+   },
+   "nonNullConstraints": {
+    "added": [
+     "\"nr\""
+    ]
+   }
+  },
+  {
+   "name": [
+    "\"lenses\"",
+    "\"offer\""
+   ],
+   "type": "BasicLens",
+   "baseRelation": [
+    "\"mongodb\"",
+    "\"bsbm\"",
+    "\"offers\""
+   ],
+   "filterExpression": "",
+   "columns": {
+    "added": [],
+    "hidden": []
+   },
+   "uniqueConstraints": {
+    "added": [
+     {
+      "name": "offer_key",
+      "determinants": [
+       "\"_id\""
+      ],
+      "isPrimaryKey": true
+     }
+    ]
+   },
+   "nonNullConstraints": {
+    "added": [
+     "\"_id\""
+    ]
+   }
+  },
+  {
+   "name": [
+    "\"lenses\"",
+    "\"review\""
+   ],
+   "type": "BasicLens",
+   "baseRelation": [
+    "\"hive\"",
+    "\"default\"",
+    "\"review\""
+   ],
+   "filterExpression": "",
+   "columns": {
+    "added": [],
+    "hidden": []
+   },
+   "uniqueConstraints": {
+    "added": [
+     {
+      "name": "review_key",
+      "determinants": [
+       "\"nr\""
+      ],
+      "isPrimaryKey": true
+     }
+    ]
+   },
+   "nonNullConstraints": {
+    "added": [
+     "\"nr\""
+    ]
+   }
+  },
+  {
+   "name": [
+    "\"lenses\"",
+    "\"person\""
+   ],
+   "type": "BasicLens",
+   "baseRelation": [
+    "\"hive\"",
+    "\"default\"",
+    "\"person\""
+   ],
+   "filterExpression": "",
+   "columns": {
+    "added": [],
+    "hidden": []
+   },
+   "uniqueConstraints": {
+    "added": [
+     {
+      "name": "person_key",
+      "determinants": [
+       "\"nr\""
+      ],
+      "isPrimaryKey": true
+     }
+    ]
+   },
+   "nonNullConstraints": {
+    "added": [
+     "\"nr\""
+    ]
+   }
+  },
+  {
+   "name": [
+    "\"lenses\"",
+    "\"producer\""
+   ],
+   "type": "BasicLens",
+   "baseRelation": [
+    "\"mysql\"",
+    "\"benchmark\"",
+    "\"producer\""
+   ],
+   "filterExpression": "",
+   "columns": {
+    "added": [],
+    "hidden": []
+   },
+   "uniqueConstraints": {
+    "added": [
+     {
+      "name": "producer_key",
+      "determinants": [
+       "\"nr\""
+      ],
+      "isPrimaryKey": true
+     }
+    ]
+   },
+   "nonNullConstraints": {
+    "added": [
+     "\"nr\""
+    ]
+   }
+  }
+ ]
+}

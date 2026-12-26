@@ -1,0 +1,87 @@
+# The mappings of ../input_files/mappings.ttl in R2RML, with one IRI template per class.
+# Tables are those of lenses.json, and column names are in lower case as Presto returns them.
+@prefix exp: <http://example.com/ns/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+@prefix schema: <http://schema.org/> .
+@prefix gr: <http://purl.org/goodrelations/v1#> .
+@prefix npg: <http://ns.nature.com/terms/> .
+@prefix foaf: <http://xmlns.com/foaf/spec/> .
+@prefix edm: <http://www.europeana.eu/schemas/edm/> .
+@prefix rr: <http://www.w3.org/ns/r2rml#> .
+@prefix rml: <http://semweb.mmlab.be/ns/rml#> .
+@prefix nosql: <http://purl.org/db/nosql#> .
+@prefix bsbm: <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/> .
+@prefix dc: <http://purl.org/dc/elements/1.1/> .
+@prefix rev: <http://purl.org/stuff/rev#> .
+
+<#Producer> rr:logicalTable [ rr:tableName "\"lenses\".\"producer\"" ];
+  rr:subjectMap [ rr:template "http://example.com/Producer/{\"nr\"}"; rr:class bsbm:Producer ];
+  rr:predicateObjectMap [ rr:predicate dcterms:identifier; rr:objectMap [ rr:column "\"nr\"" ] ];
+  rr:predicateObjectMap [ rr:predicate edm:country; rr:objectMap [ rr:column "\"country\"" ] ];
+  rr:predicateObjectMap [ rr:predicate rdfs:label; rr:objectMap [ rr:column "\"label\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:publisher; rr:objectMap [ rr:column "\"publisher\"" ] ];
+  rr:predicateObjectMap [ rr:predicate foaf:homepage; rr:objectMap [ rr:column "\"homepage\"" ] ];
+  rr:predicateObjectMap [ rr:predicate exp:publishDate; rr:objectMap [ rr:column "\"publishdate\"" ] ];
+  rr:predicateObjectMap [ rr:predicate rdfs:comment; rr:objectMap [ rr:column "\"comment\"" ] ] .
+
+<#Review> rr:logicalTable [ rr:tableName "\"lenses\".\"review\"" ];
+  rr:subjectMap [ rr:template "http://example.com/Review/{\"nr\"}"; rr:class schema:Review ];
+  rr:predicateObjectMap [ rr:predicate dcterms:identifier; rr:objectMap [ rr:column "\"nr\"" ] ];
+  rr:predicateObjectMap [ rr:predicate dc:publisher; rr:objectMap [ rr:column "\"publisher\"" ] ];
+  rr:predicateObjectMap [ rr:predicate rev:text; rr:objectMap [ rr:column "\"text\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:producer; rr:objectMap [ rr:template "http://example.com/Producer/{\"producer\"}" ] ];
+  rr:predicateObjectMap [ rr:predicate rev:reviewer; rr:objectMap [ rr:template "http://example.com/Person/{\"person\"}" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:rating3; rr:objectMap [ rr:column "\"rating3\"" ] ];
+  rr:predicateObjectMap [ rr:predicate dcterms:language; rr:objectMap [ rr:column "\"language\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:reviewFor; rr:objectMap [ rr:template "http://example.com/Product/{\"product\"}" ] ];
+  rr:predicateObjectMap [ rr:predicate dc:title; rr:objectMap [ rr:column "\"title\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:rating2; rr:objectMap [ rr:column "\"rating2\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:reviewDate; rr:objectMap [ rr:column "\"reviewdate\"" ] ];
+  rr:predicateObjectMap [ rr:predicate exp:publishDate; rr:objectMap [ rr:column "\"publishdate\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:rating1; rr:objectMap [ rr:column "\"rating1\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:rating4; rr:objectMap [ rr:column "\"rating4\"" ] ] .
+
+<#Person> rr:logicalTable [ rr:tableName "\"lenses\".\"person\"" ];
+  rr:subjectMap [ rr:template "http://example.com/Person/{\"nr\"}"; rr:class foaf:Person ];
+  rr:predicateObjectMap [ rr:predicate dcterms:identifier; rr:objectMap [ rr:column "\"nr\"" ] ];
+  rr:predicateObjectMap [ rr:predicate edm:country; rr:objectMap [ rr:column "\"country\"" ] ];
+  rr:predicateObjectMap [ rr:predicate dc:publisher; rr:objectMap [ rr:column "\"publisher\"" ] ];
+  rr:predicateObjectMap [ rr:predicate foaf:mbox_sha1sum; rr:objectMap [ rr:column "\"mbox_sha1sum\"" ] ];
+  rr:predicateObjectMap [ rr:predicate exp:publishDate; rr:objectMap [ rr:column "\"publishdate\"" ] ];
+  rr:predicateObjectMap [ rr:predicate foaf:name; rr:objectMap [ rr:column "\"name\"" ] ] .
+
+<#Offer> rr:logicalTable [ rr:tableName "\"lenses\".\"offer\"" ];
+  rr:subjectMap [ rr:template "http://example.com/Offer/{\"_id\"}"; rr:class schema:Offer ];
+  rr:predicateObjectMap [ rr:predicate dcterms:identifier; rr:objectMap [ rr:column "\"_id\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:validTo; rr:objectMap [ rr:column "\"validto\"" ] ];
+  rr:predicateObjectMap [ rr:predicate dc:publisher; rr:objectMap [ rr:column "\"publisher\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:producer; rr:objectMap [ rr:template "http://example.com/Producer/{\"producer\"}" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:product; rr:objectMap [ rr:template "http://example.com/Product/{\"product\"}" ] ];
+  rr:predicateObjectMap [ rr:predicate gr:validFrom; rr:objectMap [ rr:column "\"validfrom\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:deliveryDays; rr:objectMap [ rr:column "\"deliverydays\"" ] ];
+  rr:predicateObjectMap [ rr:predicate exp:publishDate; rr:objectMap [ rr:column "\"publishdate\"" ] ];
+  rr:predicateObjectMap [ rr:predicate npg:webpage; rr:objectMap [ rr:column "\"offerwebpage\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:price; rr:objectMap [ rr:column "\"price\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:vendor; rr:objectMap [ rr:column "\"vendor\"" ] ] .
+
+<#Product> rr:logicalTable [ rr:tableName "\"lenses\".\"product\"" ];
+  rr:subjectMap [ rr:template "http://example.com/Product/{\"nr\"}"; rr:class bsbm:Product ];
+  rr:predicateObjectMap [ rr:predicate dcterms:identifier; rr:objectMap [ rr:column "\"nr\"" ] ];
+  rr:predicateObjectMap [ rr:predicate rdfs:label; rr:objectMap [ rr:column "\"label\"" ] ];
+  rr:predicateObjectMap [ rr:predicate dc:publisher; rr:objectMap [ rr:column "\"publisher\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:producer; rr:objectMap [ rr:template "http://example.com/Producer/{\"producer\"}" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:productPropertyNumeric4; rr:objectMap [ rr:column "\"propertynum4\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:productPropertyNumeric3; rr:objectMap [ rr:column "\"propertynum3\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:productPropertyTextual6; rr:objectMap [ rr:column "\"propertytex6\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:productPropertyTextual1; rr:objectMap [ rr:column "\"propertytex1\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:productPropertyNumeric1; rr:objectMap [ rr:column "\"propertynum1\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:productPropertyTextual4; rr:objectMap [ rr:column "\"propertytex4\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:productPropertyNumeric5; rr:objectMap [ rr:column "\"propertynum5\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:productPropertyNumeric2; rr:objectMap [ rr:column "\"propertynum2\"" ] ];
+  rr:predicateObjectMap [ rr:predicate exp:publishDate; rr:objectMap [ rr:column "\"publishdate\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:productPropertyTextual5; rr:objectMap [ rr:column "\"propertytex5\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:productPropertyTextual3; rr:objectMap [ rr:column "\"propertytex3\"" ] ];
+  rr:predicateObjectMap [ rr:predicate rdfs:comment; rr:objectMap [ rr:column "\"comment\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:productPropertyNumeric6; rr:objectMap [ rr:column "\"propertynum6\"" ] ];
+  rr:predicateObjectMap [ rr:predicate bsbm:productPropertyTextual2; rr:objectMap [ rr:column "\"propertytex2\"" ] ] .

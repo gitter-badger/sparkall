@@ -2,6 +2,8 @@
 
 *Proposal, 26 December 2026. Nothing described here is built yet.*
 
+> **Update:** Ontop has since run all 9 evaluation queries on Presto, returning the same values as Squerall in about the same time. It already supports most of what this proposal would add, so the recommendation is now to adopt it, unless Squerall's own engine is the research subject. See [the evaluation](../evaluation/ontop/README.md).
+
 Squerall should translate each SPARQL query into one typed plan, and generate the SQL for both Spark and Presto from that plan. Today each engine assembles loose pieces of the query in its own way, so features such as `OPTIONAL`, `UNION` and `&&` would have to be built twice.
 
 The work splits into nine pull requests. The first four replace the internals without changing any result. The other five add features and fix three known differences from standard SPARQL.
@@ -162,7 +164,7 @@ CI runs this on Spark. Presto needs a server, so CI checks its generated SQL, an
 
 | Alternative | For | Against |
 | --- | --- | --- |
-| Adopt [Ontop](https://ontop-vkg.org/guide/) | Mature. Supports most of SPARQL 1.1, and lists Spark, Trino and PrestoDB as supported | Not tried on these sources. Squerall's `TRANSFORM` in queries would need another solution |
+| Adopt [Ontop](https://ontop-vkg.org/guide/) | Mature. Supports most of SPARQL 1.1, and lists Spark, Trino and PrestoDB as supported | Runs [all 9 evaluation queries](../evaluation/ontop/README.md) on Presto, but was not tried on Spark. `TRANSFORM` has to be rewritten, e.g. as a `FILTER` |
 | Keep adding to the current code | No groundwork | `OPTIONAL` and `UNION` do not fit, and everything is written twice |
 | Build on Apache Calcite | Provides a plan, an optimizer and SQL dialects | A large dependency for about ten operators |
 | Keep only one engine | Half of the engine code | Loses the comparison between Spark and Presto |
@@ -175,7 +177,7 @@ CI runs this on Spark. Presto needs a server, so CI checks its generated SQL, an
 
 ## Decisions needed
 
-- [ ] **Build this, or adopt Ontop?** Recommended: first run the 9 evaluation queries on Ontop. Build this only if Ontop falls short, or if Squerall's own approach is the research subject.
+- [ ] **Build this, or adopt Ontop?** Recommended: adopt Ontop, as it [ran the 9 evaluation queries](../evaluation/ontop/README.md) with the same results. Build this only if Squerall's own approach is the research subject, or if Spark is required and Ontop falls short on it.
 - [ ] **Which names do result columns get?** Recommended: those of the query, so `?l` returns `l`. Scripts reading `p_label_ex` would need updating.
 - [ ] **What happens when an IRI is joined with a plain value?** Recommended: keep today's comparison with a warning, as rejecting it would break existing mappings.
 - [ ] **Do the evaluation mappings move to one IRI template per class?** Recommended: yes, in step 7, along with the filters of Q7, Q8 and Q10.
