@@ -87,13 +87,20 @@ Modifiers   := (GROUP BY Var+)? (ORDER BY (ASC|DESC)? Var ...)? (LIMIT k)?
 
 In `regex`, `%` matches any sequence of characters and `_` any single one, as in SQL `LIKE`. The namespace of every predicate has to be declared with a `PREFIX`, as it names the result columns: `?offer bsbm:price ?p` becomes `offer_price_bsbm`.
 
-The following query operations are currently not supported:
-* Sub-queries.
-* `OPTIONAL` and `UNION`. They are ignored, with a warning in the logs.
-* Object-to-object join.
-* Filter between _object_ variables (e.g., `FILTER (obj1 = obj2)`).
-* Aggregation on the _subject_ variable.
-* Join RDF and Non-RDF data on the RDF subject position (i.e., a join of plain values with URIs).
+Anything else is rejected with an error saying what is not supported, before any data is read. In particular:
+* `OPTIONAL`, `UNION`, `MINUS`, `BIND`, `VALUES`, `HAVING`, `OFFSET`, property paths and sub-queries.
+* Constants as subject or object. Instead of `?p rdfs:label "Bolt"`, write `?p rdfs:label ?l . FILTER (?l = "Bolt")`.
+* Conditions linked by `&&` or `||`. Instead of `&&`, write several filters.
+* Filters between variables (e.g., `FILTER (?a = ?b)`), and on a variable that is only a _subject_.
+* Object-to-object joins, and a predicate used twice with the same subject.
+* Grouping by, or aggregating, a _subject_ variable.
+* `TRANSFORM` on a join that the query does not have.
+
+Some results still differ from standard SPARQL:
+* Joins and filters compare the plain values of the sources, not IRIs. A filter on a join variable takes its ID: `FILTER (?product = 9)`.
+* Rows with missing values are returned with nulls.
+
+Also:
 * When using a SPARQL query with only one star, add the object variable to SELECT.
 
 
@@ -156,7 +163,7 @@ git clone https://github.com/logicalfarhad/Squerall.git
 cd Squerall
 mvn package
 ```
-You find *squerall-1.0.0.jar* in the `target` folder.
+This also runs the tests, `mvn test` runs only them. You find *squerall-1.0.0.jar* in the `target` folder.
 
 ### Running
 Squerall takes the following arguments, in this order:

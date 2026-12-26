@@ -5,7 +5,7 @@
 FROM maven:3.9-eclipse-temurin-11 AS build-squerall
 WORKDIR /build
 COPY pom.xml .
-COPY src src
+COPY src/main src/main
 RUN mvn -B -ntp package
 
 FROM maven:3.9-eclipse-temurin-11 AS build-loader

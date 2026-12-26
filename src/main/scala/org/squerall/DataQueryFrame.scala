@@ -29,7 +29,7 @@ case class DataQueryFrame(selects: Seq[SubSelect] = Nil,
   def toSql: String = {
     val clauses = Seq(
       s"SELECT${if (distinct) " distinct" else ""} ${projection.mkString(",")} FROM ($from\n)",
-      clause("WHERE ", filters, " AND ").replace("\"", "'"),
+      clause("WHERE ", filters, " AND "),
       clause("GROUP BY ", groupBy, ","),
       clause("ORDER BY ", orderBy.map(column => s"${column.name} ${if (column.ascending) "ASC" else "DESC"}"), ","),
       clause("limit ", limit.toSeq, "")

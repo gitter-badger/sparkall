@@ -99,7 +99,7 @@ object JoinTransformation {
 
   /** E.g. ?author?book.r.toInt.scl(+61) */
   private def parse(text: String): JoinTransformation = text.trim.split("\\.", 3) match {
-    case Array(variables, side, functions) if variables.count(_ == '?') == 2 =>
+    case Array(variables, side@("l" | "r"), functions) if variables.count(_ == '?') == 2 =>
       val Array(left, right) = variables.stripPrefix("?").split("\\?", 2)
       JoinTransformation(left, right, onLeft = side == "l", functions.split("\\.").toSeq.map(Transformation.parse))
     case _ =>
