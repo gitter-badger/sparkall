@@ -176,7 +176,7 @@ Squerall takes the following arguments, in this order:
 | master URI | Spark master, or Presto JDBC URL |
 | `r` or `n` | Whether to reorder joins. Currently ignored |
 | `s` or `p` | Query engine: Spark or Presto |
-| output directory | Optional, Spark only: where to write all the results, in JSON format. It is replaced at every run, so it must be new, empty or hold only previous results. Without it, only the first 50 results are printed |
+| output directory | Optional, Spark only: where to write all the results, in JSON format. It is replaced at every run, so it must be new, empty or hold only previous results. Without it, all the results are fetched into the memory of the driver, which Spark limits to 1 GB by default (`spark.driver.maxResultSize`). In both cases, the first 50 are printed |
 
 #### Spark
 Squerall uses Spark 3.5.10, and the cluster must run Spark 3.5 too. Download it from the [Spark website](https://spark.apache.org/downloads.html). Spark runs either in a single node or in a cluster, see the [standalone cluster guide](https://spark.apache.org/docs/3.5.10/spark-standalone.html).
@@ -195,6 +195,14 @@ For example:
 java -cp squerall-1.0.0.jar org.squerall.Main query.sparql mappings.ttl config jdbc:presto://localhost:8080 n p
 ```
 Presto needs a catalog for each type of source: `hive` (CSV and Parquet), `cassandra`, `mongodb` and `mysql`. See [examples](evaluation/Presto_files/catalog).
+
+#### Execution time
+Squerall executes a query once and prints its `Query execution time`, in milliseconds. For both engines, it goes from accessing the sources to the last result. It leaves out analysing the query and the mappings, starting Spark, opening the connection to Presto, and printing the results. If the query fails, no time is printed and the exit code is not 0.
+
+To compare Spark with Presto:
+* Run Spark without an output directory, otherwise the time includes writing the results.
+* Spark starts cold at every run, whereas the Presto server is already running and warms up from one query to the next.
+* Run each query several times, as a single time varies.
 
 #### Hadoop
 CSV and Parquet sources without a scheme (e.g. `/root/data/person.csv`) are read by Spark from HDFS at `hdfs://localhost:9000`. Use a full URI in both the mappings and config files to read from elsewhere, e.g. `file:///root/data/person.csv` or `hdfs://namenode:9000/person.csv`.

@@ -24,16 +24,26 @@ class Run[A](executor: QueryExecutor[A]) extends Logging {
       planner.starQuery(star, mapper.findDataSources(star, predicatesObjects), transformations)
     }
 
-    logger.info("DATA COLLECTION")
+    executor.prepare()
+
+    // From accessing the sources to the last result, so that the same work is measured for all the executors
+    logger.info("QUERY EXECUTION")
+    val start = System.nanoTime()
     val dataByStar = starQueries.map(starQuery => starQuery.star -> executor.query(starQuery)).toMap
     val joined = if (dataByStar.size > 1) executor.join(planner.joins, dataByStar) else dataByStar.values.head
 
-    val results = applyModifiers(joined, query, planner.selectedColumns)
+    val results = executor.run(applyModifiers(joined, query, planner.selectedColumns))
+    val milliseconds = (System.nanoTime() - start) / 1000000
 
-    logger.info("QUERY EXECUTION")
-    val start = System.nanoTime()
-    executor.run(results)
-    println(s"Time taken solely by the actual query execution: ${(System.nanoTime() - start) / 1000000}")
+    show(results)
+    println(s"Query execution time: $milliseconds ms")
+  }
+
+  private def show(results: Results): Unit = {
+    println(s"Results (showing first ${Results.MaxShown}):")
+    println(results.columns.mkString("[", ",", "]"))
+    results.first.foreach(row => println(row.mkString("[", ",", "]")))
+    println(s"Number of results: ${results.size}")
   }
 
   /** Applies GROUP BY, ORDER BY, SELECT and LIMIT */

@@ -3,7 +3,7 @@ package org.squerall
 import org.apache.hadoop.fs.Path
 import org.apache.spark.sql.functions._
 import org.apache.spark.sql.types.IntegerType
-import org.apache.spark.sql.{AnalysisException, DataFrame, SaveMode, SparkSession}
+import org.apache.spark.sql.{AnalysisException, DataFrame, Row, SaveMode, SparkSession}
 import org.squerall.Transformation._
 
 import java.util.regex.{Matcher, Pattern}
@@ -12,10 +12,13 @@ import scala.collection.JavaConverters._
 /** @param outputPath where to write all the results, in JSON format. Without it, they are only printed */
 class SparkExecutor(sparkUri: String, outputPath: Option[String]) extends QueryExecutor[DataFrame] with Logging {
 
-  private val MaxShownRows = 50
-
   // TODO: set the config that a relevant data source may require
   private lazy val spark: SparkSession = SparkSession.builder.master(sparkUri).appName("Squerall").getOrCreate
+
+  override def prepare(): Unit = {
+    spark
+    outputPath.foreach(checkOverwritable)
+  }
 
   override def query(star: StarQuery): DataFrame = {
     // Transform each source on its own, before the union
@@ -131,17 +134,22 @@ class SparkExecutor(sparkUri: String, outputPath: Option[String]) extends QueryE
 
   override def limit(data: DataFrame, size: Int): DataFrame = data.limit(size)
 
-  override def run(data: DataFrame): Unit = {
-    outputPath.foreach(path => {
-      checkOverwritable(path)
+  override def run(data: DataFrame): Results = outputPath match {
+    case Some(path) =>
       data.coalesce(1).write.mode(SaveMode.Overwrite)
         .option("mapreduce.fileoutputcommitter.marksuccessfuljobs", "false")
         .json(path)
-    })
 
-    data.take(MaxShownRows).foreach(row => println(row))
-    println(s"Number of results: ${data.count()}")
+      // Read the results back instead of executing the query again
+      val written = spark.read.schema(data.schema).json(path)
+      resultsOf(data, written.count(), written.take(Results.MaxShown))
+    case None =>
+      val rows = data.collect()
+      resultsOf(data, rows.length, rows.take(Results.MaxShown))
   }
+
+  private def resultsOf(data: DataFrame, countRows: => Long, firstRows: => Array[Row]): Results =
+    new Results(data.columns, countRows, firstRows.map(_.toSeq))
 
   /** Writing replaces the whole output directory, so only accept one that is new, empty or holds previous results */
   private def checkOverwritable(path: String): Unit = {
