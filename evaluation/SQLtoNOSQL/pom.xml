@@ -17,11 +17,24 @@
       <encoding>UTF-8</encoding>
       <scala.compat.version>2.12</scala.compat.version>
       <spark.version>3.5.10</spark.version>
-      <!-- Must match the version used by Spark -->
-      <jackson.version>2.15.2</jackson.version>
+      <!-- Applies to all Jackson libraries, see jackson-bom below -->
+      <jackson.version>2.18.13</jackson.version>
       <spec2.version>4.2.0</spec2.version>
       <exec.mainClass>org.sqltonosql.Main</exec.mainClass>
     </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <!-- Keeps every Jackson library, including those Spark brings in, on one version -->
+            <dependency>
+                <groupId>com.fasterxml.jackson</groupId>
+                <artifactId>jackson-bom</artifactId>
+                <version>${jackson.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
 
     <dependencies>
         <dependency>
