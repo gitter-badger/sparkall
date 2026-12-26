@@ -165,7 +165,7 @@ git clone https://github.com/logicalfarhad/Squerall.git
 cd Squerall
 mvn package
 ```
-This also runs the tests, `mvn test` runs only them. You find *squerall-1.0.0.jar* in the `target` folder.
+This also runs the tests, `mvn test` runs only them. You find *squerall-1.0.0.jar* in the `target` folder. It does not include Spark, which `spark-submit` provides.
 
 ### Running
 Squerall takes the following arguments, in this order:

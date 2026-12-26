@@ -6,25 +6,23 @@ on:
   pull_request:
     branches: [ "master" ]
 
+permissions:
+  contents: read
+
 jobs:
   build:
 
     runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v7
     - name: Set up JDK 11
-      uses: actions/setup-java@v3
+      uses: actions/setup-java@v6
       with:
         java-version: 11
         distribution: 'temurin'
+        cache: maven
     - name: Build Squerall
-      run: mvn -B package --file pom.xml
+      run: mvn -B -ntp package
     - name: Build Data Loader
-      run: cd evaluation/SQLtoNOSQL && mvn -B package --file pom.xml
-    - name: Set up a cache for Maven
-      uses: actions/cache@v4
-      with:
-        path: ~/.m2
-        key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
-        restore-keys: ${{ runner.os }}-m2
+      run: mvn -B -ntp package --file evaluation/SQLtoNOSQL/pom.xml

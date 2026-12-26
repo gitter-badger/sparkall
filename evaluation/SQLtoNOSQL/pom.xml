@@ -14,12 +14,11 @@
     <properties>
       <maven.compiler.source>11</maven.compiler.source>
       <maven.compiler.target>11</maven.compiler.target>
-      <encoding>UTF-8</encoding>
+      <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
       <scala.compat.version>2.12</scala.compat.version>
       <spark.version>3.5.10</spark.version>
       <!-- Applies to all Jackson libraries, see jackson-bom below -->
       <jackson.version>2.18.13</jackson.version>
-      <spec2.version>4.2.0</spec2.version>
       <exec.mainClass>org.sqltonosql.Main</exec.mainClass>
     </properties>
 
@@ -71,35 +70,12 @@
             <version>10.7.0</version>
         </dependency>
 
-        <!-- https://mvnrepository.com/artifact/com.fasterxml.jackson.core/jackson-core -->
-        <dependency>
-            <groupId>com.fasterxml.jackson.core</groupId>
-            <artifactId>jackson-core</artifactId>
-            <version>${jackson.version}</version>
-        </dependency>
-
         <!-- https://mvnrepository.com/artifact/com.fasterxml.jackson.core/jackson-databind -->
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
             <version>${jackson.version}</version>
         </dependency>
-
-
-        <!-- https://mvnrepository.com/artifact/joda-time/joda-time -->
-        <dependency>
-            <groupId>joda-time</groupId>
-            <artifactId>joda-time</artifactId>
-            <version>2.12.2</version>
-        </dependency>
-
-        <!-- https://mvnrepository.com/artifact/org.apache.spark/spark-catalyst -->
-        <dependency>
-            <groupId>org.apache.spark</groupId>
-            <artifactId>spark-catalyst_2.12</artifactId>
-            <version>${spark.version}</version>
-        </dependency>
-
     </dependencies>
 
     <build>
