@@ -20,17 +20,19 @@ class RunTest {
   private def write(name: String, content: String): String =
     JFiles.write(folder.getRoot.toPath.resolve(name), content.getBytes("UTF-8")).toString
 
-  private def mapping(entity: String, id: String, attributes: Seq[String]): String = {
+  /** @param cls class of the subjects, when it is not named after the entity */
+  private def mapping(entity: String, id: String, attributes: Seq[String], cls: String = "", base: String = "http://ex.org/"): String = {
+    val name = if (cls.isEmpty) entity else cls
     val predicates = attributes.map(name =>
       s"""rr:predicateObjectMap [ rr:predicate ex:$name; rr:objectMap [ rml:reference "$name" ] ]""")
-    s"""<#$entity> rml:logicalSource [ rml:source "file://${folder.getRoot}/$entity"; nosql:store nosql:csv ];
-       |  rr:subjectMap [ rr:template "http://ex.org/{$id}"; rr:class ex:$entity ];
+    s"""<#$name> rml:logicalSource [ rml:source "file://${folder.getRoot}/$entity"; nosql:store nosql:csv ];
+       |  rr:subjectMap [ rr:template "$base{$id}"; rr:class ex:$name ];
        |  ${predicates.mkString(";\n  ")} .
        |""".stripMargin
   }
 
   /** Values of each row, in the order of SELECT */
-  private def run(query: String): Seq[Seq[String]] = {
+  private def run(query: String, extraMappings: String = ""): Seq[Seq[String]] = {
     Data.foreach { case (name, content) => write(name, content) }
     val mappings = write("mappings.ttl",
       """@prefix ex: <http://ex.org/v/> .
@@ -38,7 +40,7 @@ class RunTest {
         |@prefix rml: <http://semweb.mmlab.be/ns/rml#> .
         |@prefix nosql: <http://purl.org/db/nosql#> .
         |""".stripMargin +
-        mapping("product", "id", Seq("label", "producer", "altProducer", "value")) + mapping("producer", "nr", Seq("name")))
+        mapping("product", "id", Seq("label", "producer", "altProducer", "value")) + mapping("producer", "nr", Seq("name")) + extraMappings)
     val sources = Data.keys.map(name =>
       s"""{"type": "csv", "options": {"header": "true"}, "source": "file://${folder.getRoot}/$name", "entity": "$name"}""")
     val config = write("config", sources.mkString("""{"sources": [""", ",", "]}"))
@@ -87,6 +89,33 @@ class RunTest {
     assertResults("SELECT ?l WHERE { ?p ex:label ?l } ORDER BY ?l LIMIT 1", Seq("Anvil"))
     assertResults("SELECT ?l WHERE { ?p ex:label ?l } LIMIT 0")
   }
+
+  @Test def sortsByVariablesNotSelected(): Unit =
+    assertResults("SELECT ?l WHERE { ?p ex:label ?l ; ex:value ?v } ORDER BY DESC(?v)",
+      Seq("Crate (big)"), Seq("Anvil"), Seq("Bolt"), Seq("Driller's"))
+
+  @Test def groupsByVariablesNotSelected(): Unit =
+    assertResults("SELECT (COUNT(?l) AS ?c) WHERE { ?p ex:label ?l ; ex:producer ?m } GROUP BY ?m ORDER BY ?m",
+      Seq("2"), Seq("1"), Seq("1"))
+
+  @Test def readsTheRightMappingOfASharedSource(): Unit = {
+    // Both have the same predicate, mapped to different attributes
+    val maker = mapping("product", "producer", Seq("label"), cls = "maker").replace("reference \"label\"", "reference \"altProducer\"")
+    val byProduct = Seq(Seq("1", "Bolt"), Seq("2", "Anvil"), Seq("3", "Crate (big)"), Seq("4", "Driller's"))
+    val byMaker = Seq(Seq("10", "10"), Seq("11", "10"), Seq("10", "11"), Seq("12", "12"))
+
+    assertEquals(byProduct, run("SELECT ?p ?l WHERE { ?p a ex:product ; ex:label ?l }", maker))
+    assertEquals(byMaker, run("SELECT ?p ?l WHERE { ?p a ex:maker ; ex:label ?l }", maker))
+    assertEquals((byProduct ++ byMaker).toSet, run("SELECT ?p ?l WHERE { ?p ex:label ?l }", maker).toSet)
+  }
+
+  @Test def doesNotDuplicateDataMappedTwice(): Unit =
+    assertEquals(4, run("SELECT ?p ?l WHERE { ?p ex:label ?l }", mapping("product", "id", Seq("label"), cls = "item")).size)
+
+  @Test def readsIdsHavingAPrefixInTheTemplate(): Unit =
+    assertEquals(Seq(Seq("1", "5"), Seq("2", "7"), Seq("3", "9"), Seq("4", "1")),
+      run("SELECT ?i ?v WHERE { ?i a ex:item ; ex:value ?v }",
+        mapping("product", "id", Seq("value"), cls = "item", base = "http://ex.org/item-")))
 
   @Test def rejectsBeforeReadingAnyData(): Unit =
     try {

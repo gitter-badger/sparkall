@@ -18,13 +18,15 @@ class Planner(query: QueryAnalyser) extends Logging {
 
   private val neededPredicates: Set[String] = {
     val occurrences = query.objects.values.groupBy(identity).mapValues(_.size)
-    val aggregatedColumns = query.groupBy.toSeq.flatMap(_.aggregates).map(_.column).toSet
+    // GROUP BY and ORDER BY may use variables that are not SELECTed
+    val modifierColumns = (query.groupBy.toSeq.flatMap(groupBy => groupBy.columns ++ groupBy.aggregates.map(_.column)) ++
+      query.orderBy.map(_.name)).toSet
 
     query.objects.collect {
       case ((star, predicate), variable) if isSelected(variable) ||
         joins.exists(_.involves(variable)) ||
         occurrences(variable) > 1 || // Variables used with more than one predicate
-        (predicate != RdfType && aggregatedColumns.contains(predicateColumn(star, predicate, prefixes))) => predicate
+        (predicate != RdfType && modifierColumns.contains(predicateColumn(star, predicate, prefixes))) => predicate
     }.toSet
   }
 

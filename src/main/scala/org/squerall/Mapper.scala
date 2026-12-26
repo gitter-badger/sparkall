@@ -1,7 +1,7 @@
 package org.squerall
 
-import org.apache.jena.query.{QueryExecutionFactory, QueryFactory, QuerySolution}
-import org.apache.jena.rdf.model.Model
+import org.apache.jena.query.{QueryExecutionFactory, QueryFactory, QuerySolution, QuerySolutionMap}
+import org.apache.jena.rdf.model.{Model, Resource}
 import org.apache.jena.riot.RDFDataMgr
 import org.squerall.Naming._
 import play.api.libs.json.{Json, Reads}
@@ -35,39 +35,39 @@ class Mapper(mappingsFile: String, configFile: String) extends Logging {
     }
 
     select(
-      s"""SELECT DISTINCT ?src ?type WHERE {
+      s"""SELECT DISTINCT ?mp ?src ?type WHERE {
          |  ?mp rml:logicalSource ?ls .
          |  ?ls rml:source ?src .
          |  ?ls nosql:store ?type .
          |  ${(classPatterns ++ predicatePatterns).mkString("\n  ")}
          |}""".stripMargin
     ).map(solution => {
+      // Several mappings may use the same source, so read the rest from this one only
+      val mapping = solution.getResource("mp")
       val path = solution.get("src").toString
       val sourceType = splitIri(solution.get("type").toString)._2
       logger.info(s"Relevant source detected [$path] of type [$sourceType]")
 
       val config = configBySource.getOrElse(path,
         throw new SquerallException(s"The mappings use the source '$path', which is missing in $configFile"))
-      val mapped = predicates.map(predicate => mappingOf(path, predicate))
+      val mapped = predicates.map(predicate => mappingOf(mapping, path, predicate))
 
-      DataSource(path, sourceType, idAttributeOf(path), mapped.map(_._1), mapped.flatMap(_._2) ++ subjectFunctions(path),
-        config.options, config.entity)
-    })
+      DataSource(path, sourceType, idAttributeOf(mapping, path), mapped.map(_._1),
+        mapped.flatMap(_._2) ++ subjectFunctions(mapping, path), config.options, config.entity)
+    }).distinct // Mappings reading the same data would duplicate it
   }
 
   /** Attribute that a predicate is mapped to, and the function transforming it if there is any */
-  private def mappingOf(source: String, predicate: String): ((String, String), Option[MappedFunction]) = {
+  private def mappingOf(mapping: Resource, source: String, predicate: String): ((String, String), Option[MappedFunction]) = {
     val solutions = select(
       s"""SELECT ?om ?r WHERE {
-         |  ?mp rml:logicalSource ?ls .
-         |  ?ls rml:source "$source" .
          |  ?mp rr:subjectMap ?sm .
          |  ?sm rr:template ?id .
          |  ?mp rr:predicateObjectMap ?pom .
          |  ?pom rr:predicate $predicate .
          |  ?pom rr:objectMap ?om .
          |  OPTIONAL { ?om rml:reference ?r }
-         |}""".stripMargin)
+         |}""".stripMargin, Some(mapping))
 
     val solution = solutions.lastOption.getOrElse(
       throw new SquerallException(s"The mappings of '$source' have no rr:template in their rr:subjectMap"))
@@ -85,14 +85,12 @@ class Mapper(mappingsFile: String, configFile: String) extends Logging {
     }
   }
 
-  private def subjectFunctions(source: String): Seq[MappedFunction] =
+  private def subjectFunctions(mapping: Resource, source: String): Seq[MappedFunction] =
     select(
-      s"""SELECT ?fn WHERE {
-         |  ?mp rml:logicalSource ?ls .
-         |  ?ls rml:source "$source" .
-         |  ?mp rr:subjectMap ?sm .
-         |  ?sm rr:objectMap ?fn .
-         |}""".stripMargin
+      """SELECT ?fn WHERE {
+        |  ?mp rr:subjectMap ?sm .
+        |  ?sm rr:objectMap ?fn .
+        |}""".stripMargin, Some(mapping)
     ).flatMap(solution => functionCall(solution.getResource("fn").getURI, source))
       .map(function => MappedFunction(None, function.transformation))
 
@@ -120,19 +118,23 @@ class Mapper(mappingsFile: String, configFile: String) extends Logging {
     }
   }
 
-  /** E.g. http://example.com/{nr} -> nr */
-  private def idAttributeOf(source: String): String =
-    select(
-      s"""SELECT ?t WHERE {
-         |  ?mp rml:logicalSource ?ls .
-         |  ?ls rml:source "$source" .
-         |  ?mp rr:subjectMap ?sm .
-         |  ?sm rr:template ?t .
-         |}""".stripMargin
-    ).lastOption.fold("")(_.get("t").toString.split("/").last.replace("{", "").replace("}", ""))
+  private def idAttributeOf(mapping: Resource, source: String): String = {
+    val template = select(
+      """SELECT ?t WHERE {
+        |  ?mp rr:subjectMap ?sm .
+        |  ?sm rr:template ?t .
+        |}""".stripMargin, Some(mapping)
+    ).lastOption.map(_.get("t").toString).getOrElse(
+      throw new SquerallException(s"The mappings of '$source' have no rr:template in their rr:subjectMap"))
 
-  private def select(query: String): Seq[QuerySolution] = {
-    val execution = QueryExecutionFactory.create(QueryFactory.create(Prefixes + query), mappings)
+    idAttributeIn(template)
+  }
+
+  /** @param mapping what ?mp stands for in the query, any mapping by default */
+  private def select(query: String, mapping: Option[Resource] = None): Seq[QuerySolution] = {
+    val bindings = new QuerySolutionMap
+    mapping.foreach(bindings.add("mp", _))
+    val execution = QueryExecutionFactory.create(QueryFactory.create(Prefixes + query), mappings, bindings)
     try execution.execSelect().asScala.toList finally execution.close()
   }
 }
@@ -144,6 +146,19 @@ object Mapper {
   private implicit val sourceConfigReads: Reads[SourceConfig] = Json.reads[SourceConfig]
 
   private case class FunctionCall(attribute: String, transformation: String)
+
+  private val Placeholder = "\\{([^{}]+)\\}".r
+
+  /**
+   * Attribute in the last part of a template having any, e.g. http://example.com/{nr} or http://example.com/item-{nr}
+   * -> nr. IDs made of several attributes cannot be joined with a single one, so they are rejected
+   */
+  private[squerall] def idAttributeIn(template: String): String =
+    template.split("/").reverseIterator.map(Placeholder.findAllMatchIn(_).map(_.group(1)).toList).find(_.nonEmpty) match {
+      case Some(List(attribute)) => attribute
+      case _ => throw new SquerallException(
+        s"The rr:template '$template' needs exactly one attribute as ID, e.g. http://example.com/{id}")
+    }
 
   private val Prefixes =
     """PREFIX rml: <http://semweb.mmlab.be/ns/rml#>

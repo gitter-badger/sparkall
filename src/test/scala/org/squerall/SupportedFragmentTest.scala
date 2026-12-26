@@ -118,4 +118,10 @@ class SupportedFragmentTest {
     assertRejected(transformed("?p?m.l.toInt", Join + " ?p ex:altProducer ?m ."), "several predicates")
     assertRejected(transformed("?p?m.l.scl(1)"), "needs an operator")
   }
+
+  @Test def rejectsSortingByVariablesThatAreGone(): Unit = {
+    assertRejected("SELECT DISTINCT ?l WHERE { ?p ex:label ?l ; ex:value ?v } ORDER BY ?v", "sorted by ?v")
+    assertRejected("SELECT (COUNT(?l) AS ?c) WHERE { ?p ex:label ?l ; ex:value ?v ; ex:country ?n } GROUP BY ?n ORDER BY ?v", "not in GROUP BY")
+    plan("SELECT DISTINCT * WHERE { ?p ex:label ?l ; ex:value ?v } ORDER BY ?v")
+  }
 }

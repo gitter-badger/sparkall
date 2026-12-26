@@ -119,6 +119,15 @@ object SupportedFragment {
     if (query.hasGroupBy) query.getGroupBy.getVars.asScala.map(_.toString).foreach(variable =>
       if (subjects(variable)) unsupported(s"GROUP BY $variable, which is the subject of a triple"))
 
+    // Other expressions are rejected when looking for their column
+    val sorted = Option(query.getOrderBy).toSeq.flatMap(_.asScala).map(_.expression).filter(_.isVariable).map(_.asVar)
+    sorted.filter(variable => all(variable.toString)).foreach(variable => {
+      if (query.isDistinct && !query.getProjectVars.contains(variable))
+        unsupported(s"SELECT DISTINCT sorted by $variable, which is not selected")
+      if (query.hasGroupBy && !query.getGroupBy.getVars.contains(variable))
+        unsupported(s"ORDER BY $variable, which is not in GROUP BY")
+    })
+
     val aliases = query.getProject.getExprs.keySet.asScala
     query.getProjectVars.asScala.filterNot(aliases).map(_.toString).foreach(variable =>
       if (!all(variable)) unsupported(s"selecting $variable, which is not in any triple"))
