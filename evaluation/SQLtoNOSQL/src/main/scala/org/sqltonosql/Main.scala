@@ -20,19 +20,19 @@ object Main extends App {
     case ("Offer") =>
       val resURl = JsonPath.query("$.sources[?(@.entity == 'Offer')].options.url", json).right.map(_.toVector)
       val url = resURl match {
-        case Right(Vector(url)) => url
+        case Right(Vector(url)) => url.asText
         case _ => /*default -> fail*/
       }
 
       val resDatabase = JsonPath.query("$.sources[?(@.entity == 'Offer')].options.database", json).right.map(_.toVector)
       val database = resDatabase match {
-        case Right(Vector(database)) => database
+        case Right(Vector(database)) => database.asText
         case _ => /*default -> fail*/
       }
 
       val resCollection = JsonPath.query("$.sources[?(@.entity == 'Offer')].options.collection", json).right.map(_.toVector)
       val collection = resCollection match {
-        case Right(Vector(collection)) => collection
+        case Right(Vector(collection)) => collection.asText
         case _ => /*default -> fail*/
       }
 
@@ -45,13 +45,13 @@ object Main extends App {
     case ("Product") =>
       val resKeyspacel = JsonPath.query("$.sources[?(@.entity == 'Product')].options.keyspace", json).right.map(_.toVector)
       val keyspace = resKeyspacel match {
-        case Right(Vector(keyspace)) => keyspace
+        case Right(Vector(keyspace)) => keyspace.asText
         case _ => /*default -> fail*/
       }
 
       val resTable = JsonPath.query("$.sources[?(@.entity == 'Product')].options.table", json).right.map(_.toVector)
       val table = resTable match {
-        case Right(Vector(table)) => table
+        case Right(Vector(table)) => table.asText
         case _ => /*default -> fail*/
       }
 
@@ -64,7 +64,7 @@ object Main extends App {
     case ("Review") =>
       val resOutputFile = JsonPath.query("$.sources[?(@.entity == 'Review')].source", json).right.map(_.toVector)
       val outputFile = resOutputFile match {
-        case Right(Vector(outputFile)) => outputFile
+        case Right(Vector(outputFile)) => outputFile.asText
         case _ => /*default -> fail*/
       }
 
@@ -77,25 +77,25 @@ object Main extends App {
     case ("Person") =>
       val resHeader = JsonPath.query("$.sources[?(@.entity == 'Person')].options.header", json).right.map(_.toVector)
       val header = resHeader match {
-        case Right(Vector(header)) => header
+        case Right(Vector(header)) => header.asText
         case _ => /*default -> fail*/
       }
 
       val resDelimiter = JsonPath.query("$.sources[?(@.entity == 'Person')].options.delimiter", json).right.map(_.toVector)
       val delimiter = resDelimiter match {
-        case Right(Vector(delimiter)) => delimiter
+        case Right(Vector(delimiter)) => delimiter.asText
         case _ => /*default -> fail*/
       }
 
       val resMode = JsonPath.query("$.sources[?(@.entity == 'Person')].options.mode", json).right.map(_.toVector)
       val mode = resMode match {
-        case Right(Vector(mode)) => mode
+        case Right(Vector(mode)) => mode.asText
         case _ => /*default -> fail*/
       }
 
       val resOutputFile = JsonPath.query("$.sources[?(@.entity == 'Person')].source", json).right.map(_.toVector)
       val outputFile = resOutputFile match {
-        case Right(Vector(outputFile)) => outputFile
+        case Right(Vector(outputFile)) => outputFile.asText
         case _ => /*default -> fail*/
       }
 
