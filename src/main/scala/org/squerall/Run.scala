@@ -1,7 +1,7 @@
 package org.squerall
 
 import com.typesafe.scalalogging.Logger
-import org.apache.commons.lang.time.StopWatch
+import org.apache.commons.lang3.time.StopWatch
 import org.squerall.Helpers._
 
 import scala.collection.JavaConverters._

@@ -159,7 +159,7 @@ cd target
 
 Squerall uses Spark as a query engine. User can run Spark in a single node, or deploy them in a cluster.
 ### Spark
-- Spark 3.2.3 version
+- Spark 3.5.10 version (the cluster must run Spark 3.5 too)
 - Download Spark from the [Spark official website](https://spark.apache.org/downloads.html).
 - In order for Spark to run in a cluster, you need to configure a 'standalone cluster' following guidelines in the [Spark installation guide](https://computingforgeeks.com/how-to-install-apache-spark-on-ubuntu-debian/).
 ### Hadoop

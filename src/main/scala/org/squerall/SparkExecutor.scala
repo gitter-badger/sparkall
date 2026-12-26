@@ -1,7 +1,6 @@
 package org.squerall
 
 import com.google.common.collect.ArrayListMultimap
-import com.mongodb.spark.config.ReadConfig
 import com.typesafe.scalalogging.Logger
 import org.apache.hadoop.fs.Path
 import org.apache.spark.sql.functions._
@@ -95,11 +94,13 @@ class SparkExecutor(sparkURI: String, mappingsFile: String, outputPath: Option[S
         case "elasticsearch" =>
           df = spark.read.format("org.elasticsearch.spark.sql").options(options).load
         case "mongodb" =>
-          val values = options.values.toList
-          val mongoConf = if (values.length == 4) makeMongoURI(values.head, values(1), values(2), values(3))
-          else makeMongoURI(values.head, values(1), values(2), null)
-          val mongoOptions: ReadConfig = ReadConfig(Map("uri" -> mongoConf, "partitioner" -> "MongoPaginateBySizePartitioner"))
-          df = spark.read.format("com.mongodb.spark.sql").options(mongoOptions.asOptions).load
+          val mongoURI = makeMongoURI(options("url"), options("database"), options("collection"), options.get("options").filter(_.nonEmpty).orNull)
+          df = spark.read.format("mongodb")
+            .option("connection.uri", mongoURI)
+            .option("database", options("database"))
+            .option("collection", options("collection"))
+            .option("partitioner", "com.mongodb.spark.sql.connector.read.partitioner.PaginateBySizePartitioner")
+            .load
         case "jdbc" =>
           df = spark.read.format("jdbc").options(options).load()
         case "rdf" =>

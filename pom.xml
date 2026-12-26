@@ -13,7 +13,9 @@
         <scala.compat.version>2.12</scala.compat.version>
         <spec2.version>4.17.0</spec2.version>
         <jena.version>4.4.0</jena.version>
-        <spark.version>3.2.0</spark.version>
+        <!-- Must match the version used by Spark -->
+        <jackson.version>2.15.2</jackson.version>
+        <spark.version>3.5.10</spark.version>
         <junit.version>4.13.1</junit.version>
         <maven.compiler.source>11</maven.compiler.source>
         <maven.compiler.target>11</maven.compiler.target>
@@ -24,7 +26,7 @@
         <dependency>
             <groupId>org.scala-lang</groupId>
             <artifactId>scala-library</artifactId>
-            <version>2.12.15</version>
+            <version>2.12.18</version>
         </dependency>
 
         <dependency>
@@ -66,20 +68,13 @@
         <dependency>
             <groupId>com.datastax.spark</groupId>
             <artifactId>spark-cassandra-connector_${scala.compat.version}</artifactId>
-            <version>${spark.version}</version>
+            <version>3.5.1</version>
         </dependency>
         <dependency>
             <groupId>org.mongodb.spark</groupId>
             <artifactId>mongo-spark-connector_${scala.compat.version}</artifactId>
-            <version>3.0.2</version>
+            <version>10.7.0</version>
         </dependency>
-        <!-- https://mvnrepository.com/artifact/com.datastax.cassandra/cassandra-driver-core -->
-        <dependency>
-            <groupId>com.datastax.cassandra</groupId>
-            <artifactId>cassandra-driver-core</artifactId>
-            <version>${spark.version}</version>
-        </dependency>
-
         <!-- https://mvnrepository.com/artifact/com.mysql/mysql-connector-j -->
         <dependency>
             <groupId>com.mysql</groupId>
@@ -124,6 +119,12 @@
             <scope>test</scope>
         </dependency>
         <!-- Logging -->
+        <!-- Must be 2.x to match the log4j binding of Spark, otherwise nothing is logged -->
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+            <version>2.0.7</version>
+        </dependency>
         <dependency>
             <groupId>com.typesafe.scala-logging</groupId>
             <artifactId>scala-logging_${scala.compat.version}</artifactId>
@@ -149,19 +150,19 @@
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-core</artifactId>
-            <version>2.18.11</version>
+            <version>${jackson.version}</version>
         </dependency>
 
         <!-- https://mvnrepository.com/artifact/com.fasterxml.jackson.core/jackson-databind -->
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
-            <version>2.12.7.1</version>
+            <version>${jackson.version}</version>
         </dependency>
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-annotations</artifactId>
-            <version>2.12.7</version>
+            <version>${jackson.version}</version>
         </dependency>
     </dependencies>
 
